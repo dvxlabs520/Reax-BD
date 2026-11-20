@@ -81,8 +81,10 @@ with byte `0x00`, which is reserved for ReaxDB's internal key space
 (secondary index postings and index metadata). A reserved key throws
 `InvalidKeyException`.
 
-Values may be `String`, `int`, `double`, `bool`, `null`, a byte list
-(`List<int>`), or anything `jsonEncode` accepts (maps and lists of the above).
+Values may be `String`, `int`, `double`, `bool`, `null`, bytes, or anything
+`jsonEncode` accepts (maps and lists of the above). A `Uint8List`, or a
+`List<int>` whose values all fit in a byte, is stored as bytes and reads back
+as a `Uint8List`; any other list of ints is stored as a list of numbers.
 Anything else throws `SerializationException` at write time. ReaxDB never
 silently stores a mangled value or returns `null` to mean "decode failed".
 

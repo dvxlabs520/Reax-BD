@@ -83,7 +83,7 @@ abstract final class ValueCodec {
     if (value is Uint8List) {
       return _tagged(tagBytes, value);
     }
-    if (value is List<int>) {
+    if (value is List<int> && _allBytes(value)) {
       return _tagged(tagBytes, value);
     }
     final String json;
@@ -149,6 +149,16 @@ abstract final class ValueCodec {
           'Unknown value type tag 0x${tag.toRadixString(16)}',
         );
     }
+  }
+
+  /// Whether every element of [values] fits in a byte. Only such a list is
+  /// stored as bytes; any other `List<int>` (scores, ids) is stored as a
+  /// JSON list, so no value is ever truncated to its low eight bits.
+  static bool _allBytes(List<int> values) {
+    for (final int v in values) {
+      if (v < 0 || v > 255) return false;
+    }
+    return true;
   }
 
   static Uint8List _tagged(int tag, List<int> payload) {

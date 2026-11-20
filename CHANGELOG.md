@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2.7.0
+
+### Added
+
+- `importEntries(stream)` imports key/value pairs from any source in atomic
+  batches, with progress, a report of what was imported, skipped or
+  failed, and the option to leave existing keys alone. An invalid key or a
+  value that cannot be stored is reported and does not stop the import.
+  Memory use stays at about one batch whatever the size of the source.
+  The new `reaxdb_migrate` package uses it to move data in from Hive and
+  SharedPreferences.
+
+### Fixed
+
+- A top-level `List<int>` with a value outside 0..255 was stored as bytes,
+  so each value was cut to its low eight bits: `[1000, -1]` read back as
+  `[232, 255]`. Only lists whose values all fit in a byte are stored as
+  bytes now; any other list of ints is stored as a list of numbers. Values
+  already stored read back as before. Lists nested in maps were never
+  affected.
+
+### Changed
+
+- CI tests on Flutter 3.50.1 and 3.47.9, the latest patch of the current
+  stable release and of the one before it.
+
 ## [2.6.0] - 2026-10-17
 
 Compatible with 2.5: the API, the defaults and the on-disk format are

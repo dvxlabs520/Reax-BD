@@ -41,6 +41,8 @@ import 'domain/entities/database_entity.dart';
 import 'legacy/legacy_migrator.dart';
 import 'simple_api.dart';
 
+import 'import_report.dart';
+
 part 'reaxdb_backup.dart';
 part 'reaxdb_background.dart';
 
@@ -1447,6 +1449,107 @@ final class ReaxDB {
           _Mutation.put(e.key, e.value, expiry),
       ], sync: sync),
     );
+  }
+
+  /// Imports [entries] (key/value pairs from any source) in atomic batches
+  /// of [batchSize], and returns what happened.
+  ///
+  /// Meant for moving data in from elsewhere: another database, a JSON
+  /// file, SharedPreferences. The source is read as a stream, so memory use
+  /// stays at about one batch whatever its size. Each batch is written
+  /// atomically with the database's sync mode.
+  ///
+  /// An entry whose key is invalid, or whose value cannot be stored, does
+  /// not stop the import: its batch is retried one entry at a time, and the
+  /// entry is reported in [ImportReport.failures]. Any other error (a full
+  /// disk, a closed database) stops the import and is thrown; the batches
+  /// written before it stay written.
+  ///
+  /// With [skipExisting], entries whose key already holds a value are left
+  /// alone and counted as skipped. Without it they are overwritten, so an
+  /// import that was interrupted can simply be run again.
+  ///
+  /// [onProgress] is called after every batch with the report so far.
+  Future<ImportReport> importEntries(
+    Stream<MapEntry<String, Object?>> entries, {
+    int batchSize = 500,
+    bool skipExisting = false,
+    void Function(ImportReport progress)? onProgress,
+  }) async {
+    _ensureOpen();
+    if (batchSize < 1) {
+      throw ArgumentError.value(batchSize, 'batchSize', 'must be at least 1');
+    }
+    final Stopwatch clock = Stopwatch()..start();
+    int imported = 0;
+    int skipped = 0;
+    int failed = 0;
+    final List<ImportFailure> failures = <ImportFailure>[];
+
+    void fail(String key, Object error) {
+      failed++;
+      if (failures.length < ImportReport.maxRecordedFailures) {
+        failures.add(ImportFailure(key, error));
+      }
+    }
+
+    ImportReport report() => ImportReport(
+      imported: imported,
+      skipped: skipped,
+      failed: failed,
+      failures: List<ImportFailure>.unmodifiable(failures),
+      elapsed: clock.elapsed,
+    );
+
+    List<MapEntry<String, Object?>> batch = <MapEntry<String, Object?>>[];
+
+    Future<void> flush() async {
+      if (batch.isEmpty) return;
+      final List<MapEntry<String, Object?>> pending = batch;
+      batch = <MapEntry<String, Object?>>[];
+      try {
+        // A key repeated in the source keeps its last value, as a sequence
+        // of puts would.
+        await putBatch(<String, Object?>{
+          for (final MapEntry<String, Object?> e in pending) e.key: e.value,
+        });
+        imported += pending.length;
+      } on ReaxDbException catch (error) {
+        if (error is! InvalidKeyException && error is! SerializationException) {
+          rethrow;
+        }
+        // Find the entries that cannot be stored; write the others.
+        for (final MapEntry<String, Object?> e in pending) {
+          try {
+            await put(e.key, e.value);
+            imported++;
+          } on InvalidKeyException catch (entryError) {
+            fail(e.key, entryError);
+          } on SerializationException catch (entryError) {
+            fail(e.key, entryError);
+          }
+        }
+      }
+      onProgress?.call(report());
+    }
+
+    await for (final MapEntry<String, Object?> entry in entries) {
+      if (skipExisting) {
+        try {
+          if (await exists(entry.key)) {
+            skipped++;
+            continue;
+          }
+        } on InvalidKeyException catch (error) {
+          fail(entry.key, error);
+          continue;
+        }
+      }
+      batch.add(entry);
+      if (batch.length >= batchSize) await flush();
+    }
+    await flush();
+    return report();
   }
 
   /// Removes [key]. Deleting an absent key is a no-op that still emits an

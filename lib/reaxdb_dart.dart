@@ -14,6 +14,7 @@ library;
 
 // Database facade and simple API.
 export 'src/reaxdb.dart' show LegacyMigrationMode, ReaxDB, ReaxTransaction;
+export 'src/import_report.dart' show ImportFailure, ImportReport;
 export 'src/simple_api.dart' show SimpleReaxDB;
 
 // Migration of ReaxDB 1.x databases. The legacy readers themselves are
