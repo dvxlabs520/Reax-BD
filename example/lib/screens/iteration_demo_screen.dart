@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
 import '../services/database_service.dart';

@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI tests on Flutter 3.50.1 and 3.47.9, the latest patch of the current
   stable release and of the one before it.
+- The example app imports `package:material_ui`, which replaces
+  `package:flutter/material.dart` from Flutter 3.50, and needs Flutter 3.47
+  or later. The package itself still supports Flutter 3.44.
 
 ## [2.6.0] - 2026-10-17
 
