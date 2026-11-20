@@ -1,5 +1,5 @@
 name: reaxdb_dart
-description: "Embedded NoSQL database for Dart. LSM storage with a write-ahead log, ACID transactions, secondary indexes, AES-256-GCM encryption, TTL and change streams. No native dependencies."
+description: "Hive alternative that never loses a write: pure Dart NoSQL database for Flutter with queries, indexes, transactions, AES-256 encryption and one-call migration from Hive."
 version: 2.7.0
 homepage: https://github.com/dvxlabs520/Reax-BD
 repository: https://github.com/dvxlabs520/Reax-BD

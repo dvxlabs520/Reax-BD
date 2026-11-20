@@ -1,7 +1,8 @@
 # ReaxDB
 
-A database for Flutter and Dart that does not lose your data, with queries,
-transactions and encryption. Pure Dart, no native code, no code generation.
+The Hive alternative that does not lose your data. Queries, transactions
+and encryption, in-memory reads as fast as Hive's, and a one-call migration
+from Hive. Pure Dart, no native code, no code generation.
 
 [![pub package](https://img.shields.io/pub/v/reaxdb_dart.svg)](https://pub.dev/packages/reaxdb_dart)
 [![CI](https://github.com/dvxlabs520/Reax-BD/actions/workflows/ci.yml/badge.svg)](https://github.com/dvxlabs520/Reax-BD/actions/workflows/ci.yml)
@@ -95,6 +96,25 @@ smaller sizes in [BENCHMARKS.md](BENCHMARKS.md#reaxdb-and-hive)):
 Choose Hive if you need the web, or the fastest possible iteration over
 everything you store. Choose ReaxDB if losing a write is not acceptable, or
 if you need queries, transactions or expiry.
+
+## Moving from Hive? (2.7.0)
+
+Add [`reaxdb_migrate`](https://pub.dev/packages/reaxdb_migrate) for the
+migration, then remove it:
+
+```bash
+flutter pub add reaxdb_migrate
+```
+
+```dart
+final report = await ReaxMigrate.fromHive(['users', 'settings'], into: db);
+print(report); // Migration complete: 12403 migrated, 0 skipped, 0 failed
+```
+
+Each box becomes a collection (`users:ada`), so queries work on it right
+away. It handles boxes of any size, encrypted boxes, your own objects, and
+SharedPreferences too. Every entry is checked after copying, and running it
+again after an interruption is safe.
 
 ## Common tasks
 
@@ -276,6 +296,23 @@ The engine (write-ahead log, flushes and compactions, encryption, indexes)
 then runs in an isolate of its own, so a long compaction never freezes the
 UI. The API is the same; each call costs a few microseconds more. See
 [ADVANCED.md](ADVANCED.md#running-the-engine-in-a-background-isolate).
+
+### Import data from anywhere (2.7.0)
+
+`importEntries` writes key/value pairs from any source (a JSON file,
+another database) in atomic batches, and reports what it did:
+
+```dart
+final Map<String, Object?> data = jsonDecode(await file.readAsString());
+final report = await db.importEntries(
+  Stream.fromIterable(data.entries), // any Stream<MapEntry<String, Object?>>
+  onProgress: (progress) => print(progress.processed),
+);
+print(report); // ImportReport(imported: 1200, skipped: 0, failed: 0, ...)
+```
+
+An entry with an invalid key or a value ReaxDB cannot store is reported and
+does not stop the import. Running it again is safe.
 
 ### Faster writes when you can afford to lose the last ones
 
