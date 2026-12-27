@@ -147,6 +147,9 @@ void main() {
   });
 
   group('a restore interrupted while swapping directories', () {
+    // What these names end in, in every version.
+    final int now = DateTime.now().microsecondsSinceEpoch;
+
     Future<void> makeDatabase(String at, String value) async {
       final ReaxDB db = await ReaxDB.open(path: at);
       await db.put('k', value);
@@ -155,23 +158,23 @@ void main() {
 
     test('is finished when the restored copy is complete', () async {
       await makeDatabase(path, 'old');
-      final String staging = '$path.importing-1';
+      final String staging = '$path.importing-$now';
       await makeDatabase(staging, 'new');
       File(p.join(staging, 'RESTORE_COMPLETE')).writeAsStringSync('');
       // The crash: the original moved away, the copy not yet moved in.
-      Directory(path).renameSync('$path.replaced-1');
+      Directory(path).renameSync('$path.replaced-$now');
 
       final ReaxDB db = await ReaxDB.open(path: path);
       expect(await db.get<String>('k'), 'new');
-      expect(Directory('$path.replaced-1').existsSync(), isFalse);
+      expect(Directory('$path.replaced-$now').existsSync(), isFalse);
       expect(File(p.join(path, 'RESTORE_COMPLETE')).existsSync(), isFalse);
     }, testOn: 'vm');
 
     test('is undone when the restored copy is incomplete', () async {
       await makeDatabase(path, 'old');
-      final String staging = '$path.importing-1';
+      final String staging = '$path.importing-$now';
       await makeDatabase(staging, 'half');
-      Directory(path).renameSync('$path.replaced-1');
+      Directory(path).renameSync('$path.replaced-$now');
 
       final ReaxDB db = await ReaxDB.open(path: path);
       expect(await db.get<String>('k'), 'old');
@@ -181,10 +184,10 @@ void main() {
 
     test('leftovers of a finished swap are cleaned up', () async {
       await makeDatabase(path, 'current');
-      await makeDatabase('$path.replaced-1', 'superseded');
+      await makeDatabase('$path.replaced-$now', 'superseded');
       final ReaxDB db = await ReaxDB.open(path: path);
       expect(await db.get<String>('k'), 'current');
-      expect(Directory('$path.replaced-1').existsSync(), isFalse);
+      expect(Directory('$path.replaced-$now').existsSync(), isFalse);
     }, testOn: 'vm');
 
     test('a database with no leftovers is untouched', () async {

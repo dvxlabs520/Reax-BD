@@ -435,7 +435,7 @@ void main() {
       final ReaxDB db = await openAt(path);
       await db.put('k', 'only copy');
       await db.close();
-      Directory(path).renameSync('$path.replaced-1');
+      Directory(path).renameSync('$path.replaced-1766000000000000');
       Directory(path).createSync();
       File(p.join(path, 'other.txt')).writeAsStringSync('new');
       final ReaxDB again = await openAt(path);

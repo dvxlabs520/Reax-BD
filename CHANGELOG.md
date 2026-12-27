@@ -58,6 +58,11 @@ Data:
   of the app stored in the database directory. They are kept now.
 - After a restore interrupted by a crash, a file created in the empty
   directory made the next open delete the only copy of the database.
+- A database or directory called like another one plus `.replaced-` or
+  `.importing-` and some text could be taken for a leftover of it, and moved or
+  deleted.
+- `importFrom` without `overwrite` replaced a database that a crash in the
+  middle of an earlier restore had left next to its directory.
 - A lost `MANIFEST` file is reported as corruption. The data files were
   deleted as leftovers before.
 - A key or string that starts with U+FEFF keeps that character, and a string

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../../domain/entities/database_entity.dart';
 import '../cache/memory_store.dart' show copyValue;
@@ -500,17 +501,15 @@ class QueryBuilder {
   );
 
   /// A copy of [filter] that the caller can no longer change, not even
-  /// through a list it passed to [whereIn].
+  /// through a list or map it passed to a condition.
   static QueryFilter _fixed(QueryFilter filter) => QueryFilter(
     <QueryCondition>[
       for (final QueryCondition condition in filter.conditions)
-        condition.value is List &&
-                (condition.operator == QueryOperator.inList ||
-                    condition.operator == QueryOperator.between)
+        condition.value is List || condition.value is Map
             ? QueryCondition(
                 field: condition.field,
                 operator: condition.operator,
-                value: List<dynamic>.of(condition.value as List<dynamic>),
+                value: _copyOf(condition.value),
               )
             : condition,
     ],
@@ -522,6 +521,20 @@ class QueryBuilder {
         ],
     ],
   );
+
+  static Object? _copyOf(Object? value) => switch (value) {
+    Uint8List() => Uint8List.fromList(value),
+    List<dynamic>() => <dynamic>[for (final Object? e in value) _copyOf(e)],
+    Map<String, dynamic>() => <String, dynamic>{
+      for (final MapEntry<String, dynamic> e in value.entries)
+        e.key: _copyOf(e.value),
+    },
+    Map<dynamic, dynamic>() => <dynamic, dynamic>{
+      for (final MapEntry<dynamic, dynamic> e in value.entries)
+        e.key: _copyOf(e.value),
+    },
+    _ => value,
+  };
 
   void _load(QuerySpec spec) {
     _conditions.addAll(spec._filter.conditions);
