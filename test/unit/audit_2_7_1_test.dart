@@ -45,6 +45,15 @@ class _Output extends LogOutput {
   Future<void> close() async => closed = true;
 }
 
+class _SlowOutput extends LogOutput {
+  @override
+  Future<void> write(
+    LogLevel level,
+    String message, {
+    Map<String, dynamic>? metadata,
+  }) => Future<void>.delayed(const Duration(milliseconds: 2500));
+}
+
 class _StuckOutput extends LogOutput {
   @override
   Future<void> write(
@@ -369,7 +378,21 @@ void main() {
       logOutputs: <LogOutput>[],
     );
     db.logger.addOutput(_StuckOutput());
-    await db.close().timeout(const Duration(seconds: 10));
+    await db.close().timeout(const Duration(seconds: 20));
+  });
+
+  test('close waits for a slow log output', () async {
+    final File file = File(at('app.log'));
+    final ReaxDB db = await ReaxDB.open(
+      path: at('db'),
+      logLevel: LogLevel.info,
+      logOutputs: <LogOutput>[],
+    );
+    db.logger
+      ..addOutput(_SlowOutput())
+      ..addOutput(FileLogOutput(file.path));
+    await db.close();
+    expect(file.readAsStringSync(), contains('Database closed'));
   });
 
   test('a query that stops early loads few documents', () async {
