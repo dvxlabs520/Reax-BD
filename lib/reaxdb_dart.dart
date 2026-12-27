@@ -19,7 +19,7 @@ export 'src/simple_api.dart' show SimpleReaxDB;
 
 // Migration of ReaxDB 1.x databases. The legacy readers themselves are
 // internal and strictly read-only: nothing in 2.0 can write the 1.x format.
-export 'src/legacy/legacy_migrator.dart'
+export 'src/legacy/legacy_migration.dart'
     show LegacyDatabaseInfo, LegacyMigration, MigrationReport;
 
 // Deprecated 1.x compatibility shims, removed in 3.0. See MIGRATION.md.
@@ -37,7 +37,7 @@ export 'src/domain/entities/database_entity.dart'
 export 'src/core/errors/exceptions.dart';
 
 // Durability configuration.
-export 'src/core/wal/write_ahead_log.dart' show SyncMode;
+export 'src/core/storage/sync_mode.dart' show SyncMode;
 
 // Transactions.
 export 'src/domain/entities/transaction_entity.dart'

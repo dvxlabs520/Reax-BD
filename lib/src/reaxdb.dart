@@ -3,9 +3,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi' show Finalizable, Pointer, Void;
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' show Random;
 import 'dart:typed_data';
 
@@ -22,28 +19,27 @@ import 'core/encryption/key_derivation.dart';
 import 'core/errors/exceptions.dart';
 import 'core/indexing/index_manager.dart';
 import 'core/indexing/secondary_index.dart';
-import 'core/logging/file_log_output.dart';
 import 'core/logging/log_level.dart';
 import 'core/logging/log_output.dart';
 import 'core/logging/logger.dart';
 import 'core/logging/redaction.dart';
-import 'core/platform/native_io.dart';
 import 'core/query/document_store.dart';
 import 'core/query/query_builder.dart';
-import 'core/storage/lsm_storage_engine.dart';
 import 'core/storage/storage_engine.dart';
+import 'core/storage/sync_mode.dart';
 import 'core/streams/reactive_stream.dart';
 import 'core/transactions/transaction_manager.dart';
 import 'core/util/record_codec.dart' show Crc32;
 import 'core/util/utf8.dart';
 import 'core/util/value_codec.dart';
 import 'core/util/varint.dart';
-import 'core/wal/write_ahead_log.dart' show SyncMode, WriteAheadLog;
 import 'domain/entities/database_entity.dart';
-import 'legacy/legacy_migrator.dart';
-import 'simple_api.dart';
-
 import 'import_report.dart';
+import 'legacy/legacy_migration.dart';
+import 'platform/database_host.dart';
+import 'platform/host.dart';
+import 'platform/isolates.dart';
+import 'simple_api.dart';
 
 part 'reaxdb_backup.dart';
 part 'reaxdb_background.dart';
@@ -121,7 +117,7 @@ final class ReaxDB {
     required this._hub,
     required this._logger,
     required this._syncMode,
-    required this._lockFile,
+    required this._site,
     required this._header,
     required this._memory,
     required this._reopen,
@@ -131,10 +127,10 @@ final class ReaxDB {
   static final Map<String, ReaxDB> _instances = <String, ReaxDB>{};
 
   /// Name of the on-disk lock file inside a database directory.
-  static const String lockFileName = 'LOCK';
+  static const String lockFileName = databaseLockFileName;
 
   /// Name of the database header file inside a database directory.
-  static const String headerFileName = 'reaxdb.meta';
+  static const String headerFileName = databaseHeaderFileName;
 
   /// The proxy of a database whose engine runs in a background isolate
   /// (`ReaxDB.open(background: true)`): it has no engine of its own, so the
@@ -150,7 +146,7 @@ final class ReaxDB {
 
   final String _path;
   // Late: a background proxy has none of these (see [ReaxDB._background]).
-  late final LsmStorageEngine _storage;
+  late final DatabaseEngine _storage;
   late final ReaxCache _cache;
   late final TransactionManager _transactions;
   late final IndexManager _indexes;
@@ -158,7 +154,7 @@ final class ReaxDB {
   final ChangeStreamHub _hub;
   final ReaxLogger _logger;
   final SyncMode _syncMode;
-  late final _DatabaseLock _lockFile;
+  late final DatabaseSite _site;
 
   /// Every user entry, decoded, when opened with `keepInMemory: true`.
   final MemoryStore? _memory;
@@ -397,13 +393,7 @@ final class ReaxDB {
           path: canonical,
         );
       }
-      // Finish (or discard) a 1.x migration a crash interrupted, before the
-      // directory is created: an interrupted swap can leave the path missing.
-      await LegacyMigration.recoverInterrupted(canonical);
-      await _recoverInterruptedRestore(canonical);
-      final Directory directory = Directory(path);
-      await directory.create(recursive: true);
-      restrictToOwner(directory.path, directory: true);
+      await databaseHost.prepare(path, canonical);
 
       // The 1.x check runs before the lock is taken because an automatic
       // migration opens a 2.0 database at this very path through the public
@@ -415,9 +405,9 @@ final class ReaxDB {
         encryption: effectiveEncryption,
       );
 
-      final _DatabaseLock lockFile = await _DatabaseLock.acquire(canonical);
+      final DatabaseSite site = await databaseHost.acquire(canonical);
       ReaxLogger? logger;
-      LsmStorageEngine? storage;
+      DatabaseEngine? storage;
       try {
         logger = ReaxLogger(
           level: logLevel,
@@ -427,6 +417,7 @@ final class ReaxDB {
 
         _DatabaseHeader header = await _DatabaseHeader.load(
           canonical,
+          site,
           effectiveEncryption,
           schemaVersion,
         );
@@ -443,8 +434,7 @@ final class ReaxDB {
         }
 
         final ReaxLogger databaseLogger = logger;
-        storage = await LsmStorageEngine.open(
-          directory: canonical,
+        storage = await site.openEngine(
           syncMode: effectiveSyncMode,
           memtableSizeBytes: effectiveMemtableSizeBytes,
           // A flush or compaction that fails after a write is already durable
@@ -479,7 +469,7 @@ final class ReaxDB {
             }
           }
           header = header.withKeyCheck(engine.createKeyCheck());
-          await header.save(canonical);
+          await header.save(site);
         }
 
         final ReaxCache cache = ReaxCache(
@@ -509,7 +499,7 @@ final class ReaxDB {
           hub: ChangeStreamHub(maxBufferedEvents: changeStreamBufferSize),
           logger: logger,
           syncMode: effectiveSyncMode,
-          lockFile: lockFile,
+          site: site,
           header: header,
           memory: keepInMemory ? MemoryStore() : null,
           reopen: (EncryptionConfig newEncryption, List<LogOutput> outputs) =>
@@ -554,7 +544,7 @@ final class ReaxDB {
         await storage?.close();
         await logger?.close();
         _instances.remove(canonical);
-        await lockFile.release();
+        await site.release();
         rethrow;
       }
     });
@@ -565,47 +555,32 @@ final class ReaxDB {
     'Nothing was read or written with it.',
   );
 
-  /// Runs [action], turning a raw `FileSystemException` into a
-  /// [StorageException] so every failure stays a [ReaxDbException].
+  /// Runs [action], turning a raw platform error (a `FileSystemException`,
+  /// for one) into a [StorageException] so every failure stays a
+  /// [ReaxDbException].
   static Future<T> _guardIo<T>(
     String? path,
     Future<T> Function() action,
   ) async {
     try {
       return await action();
-    } on FileSystemException catch (error) {
-      throw _storageError(error, path);
+    } catch (error) {
+      final StorageException? translated = databaseHost.storageError(
+        error,
+        path,
+      );
+      if (translated == null) rethrow;
+      throw translated;
     }
   }
 
   /// Stream form of [_guardIo].
   static Stream<T> _guardIoStream<T>(String? path, Stream<T> source) =>
       source.handleError(
-        (Object error) =>
-            throw _storageError(error as FileSystemException, path),
-        test: (dynamic error) => error is FileSystemException,
+        (Object error) => throw databaseHost.storageError(error, path)!,
+        test: (dynamic error) =>
+            databaseHost.storageError(error as Object, path) != null,
       );
-
-  static StorageException _storageError(
-    FileSystemException error,
-    String? path,
-  ) {
-    final String target = error.path ?? path ?? '';
-    final bool relativeOnMobile =
-        path != null &&
-        !p.isAbsolute(path) &&
-        (Platform.isIOS || Platform.isAndroid);
-    return StorageException(
-      '${error.message}${target.isEmpty ? '' : ' ("$target")'}'
-      '${error.osError == null ? '' : ': ${error.osError!.message}'}'
-      '${relativeOnMobile ? '. "$path" is a relative path, which iOS and '
-                'Android resolve against a read-only directory: pass an '
-                'absolute path, for example a subdirectory of '
-                'getApplicationSupportDirectory() from path_provider' : ''}',
-      path: target.isEmpty ? null : target,
-      cause: error,
-    );
-  }
 
   // -- ReaxDB 1.x migration ------------------------------------------------
 
@@ -844,7 +819,7 @@ final class ReaxDB {
     await _logger.info('Migrating schema from $from to $to');
     await onUpgrade(from, to, this);
     _header = _header.withSchemaVersion(to);
-    await _header.save(_path);
+    await _header.save(_site);
   }
 
   // -- accessors ----------------------------------------------------------
@@ -2153,7 +2128,13 @@ final class ReaxDB {
     return _track(
       () => _guardIo(
         archivePath,
-        () => _ioMutex.run(() => _exportArchive(this, archivePath, encryption)),
+        () => _ioMutex.run(
+          () => _exportArchive(
+            this,
+            databaseHost.archiveAt(archivePath),
+            encryption,
+          ),
+        ),
       ),
     );
   }
@@ -2205,26 +2186,31 @@ final class ReaxDB {
       ),
     );
     final List<LogOutput> outputs = _logger.outputs;
-    final String archive =
-        '$_path.rekey-${DateTime.now().microsecondsSinceEpoch}.rxdb';
+    final Archive archive = databaseHost.temporaryArchive(_path);
     try {
       while (_inFlight.isNotEmpty) {
         await Future.wait<void>(_inFlight.toList());
       }
       await _guardIo(
-        archive,
+        archive.path,
         () => _ioMutex.run(() => _exportArchive(this, archive, transport)),
       );
       await close();
-      final void Function() reopenLogs = await _releaseLogFiles(outputs);
+      final void Function() reopenLogs = await databaseHost.releaseLogFiles(
+        _path,
+        outputs,
+      );
       try {
-        final ReaxDB restored = await importFrom(
-          archivePath: archive,
-          path: _path,
-          encryption: newEncryption,
-          archiveEncryption: transport,
-          syncMode: _syncMode,
-          overwrite: true,
+        final ReaxDB restored = await _guardIo(
+          _path,
+          () => _importArchive(
+            archive: archive,
+            path: _path,
+            encryption: newEncryption,
+            archiveEncryption: transport,
+            syncMode: _syncMode,
+            overwrite: true,
+          ),
         );
         await restored.close();
       } finally {
@@ -2234,26 +2220,9 @@ final class ReaxDB {
       await close();
       rethrow;
     } finally {
-      final File file = File(archive);
-      if (await file.exists()) await file.delete();
+      await archive.delete();
     }
     return _reopen(newEncryption, outputs);
-  }
-
-  /// Closes the log files that are inside the database directory, which is
-  /// about to be renamed, until the returned function is called.
-  Future<void Function()> _releaseLogFiles(List<LogOutput> outputs) async {
-    final List<void Function()> reopen = <void Function()>[
-      for (final LogOutput output in outputs)
-        if (output is FileLogOutput &&
-            p.isWithin(_path, _canonicalize(output.filePath)))
-          await releaseLogFile(output),
-    ];
-    return () {
-      for (final void Function() each in reopen) {
-        each();
-      }
-    };
   }
 
   /// Changes the passphrase of a database encrypted with
@@ -2297,7 +2266,7 @@ final class ReaxDB {
   }) => _guardIo(
     path,
     () => _importArchive(
-      archivePath: archivePath,
+      archive: databaseHost.archiveAt(archivePath),
       path: path,
       encryption: encryption,
       archiveEncryption: archiveEncryption,
@@ -2353,7 +2322,7 @@ final class ReaxDB {
       });
     } finally {
       _instances.remove(_path);
-      await step(_lockFile.release);
+      await step(_site.release);
       // Not awaited: [ReaxLogger.close] waits for it, but not forever.
       unawaited(_logger.info('Database closed'));
       if (_keepLogOutputs) _logger.clearOutputs();
@@ -2372,7 +2341,7 @@ final class ReaxDB {
     }
   }
 
-  static String _canonicalize(String path) => p.canonicalize(path);
+  static String _canonicalize(String path) => databaseHost.canonicalize(path);
 }
 
 /// A transaction handle with typed values.
@@ -2510,123 +2479,6 @@ final class _Mutation {
   Map<String, dynamic>? get storedDocument {
     final Object? value = storedValue;
     return value is Map<String, dynamic> ? value : null;
-  }
-}
-
-/// The exclusive lock on a database directory.
-///
-/// Two locks are taken, on two files:
-///
-/// - On Linux, Android, macOS and iOS, a `flock(2)` on `<path>/LOCK.flock`,
-///   taken through [NativeIo]. A `flock` belongs to one open file
-///   description, so it excludes another isolate of this process and a
-///   second open of the same directory through a different spelling of its
-///   path (a symlink, or different letter case on a case-insensitive file
-///   system). A native finalizer closes it if the isolate that holds it goes
-///   away without closing the database.
-/// - Everywhere, the `dart:io` advisory lock on `<path>/LOCK`, as in 2.0. It
-///   excludes other processes, including ones running ReaxDB 2.0.0. (On
-///   Windows it is a `LockFileEx` lock, which also excludes other isolates.)
-///
-/// They use separate files because POSIX releases ALL of a process's
-/// `fcntl` locks on a file when ANY descriptor of that file is closed, and
-/// because `flock` and `fcntl` locks on one file interact on some systems.
-/// Only the holder of the `flock` ever opens `LOCK`. The operating system
-/// drops both when the process dies, so a crash never leaves a stale lock.
-final class _DatabaseLock implements Finalizable {
-  _DatabaseLock._(this._fd, this._handle);
-
-  /// Name of the `flock` file next to [ReaxDB.lockFileName].
-  static const String isolateLockFileName = 'LOCK.flock';
-
-  final int? _fd;
-  final RandomAccessFile _handle;
-  bool _released = false;
-
-  static Future<_DatabaseLock> acquire(String canonical) async {
-    int? fd;
-    final NativeIo? io = NativeIo.instance;
-    if (io != null) {
-      final File isolateLock = File(p.join(canonical, isolateLockFileName));
-      if (!await isolateLock.exists()) await isolateLock.create();
-      final int result = io.tryLockExclusive(isolateLock.path);
-      if (result == NativeIo.lockBusy) {
-        throw DatabaseLockedException(
-          'Database at "$canonical" is already open: by another isolate of '
-          'this process, or by another ReaxDB instance that opened the same '
-          'directory through a different path. Close that instance first; '
-          'only one may write a database at a time.',
-          path: canonical,
-        );
-      }
-      if (result == NativeIo.lockUnopenable) {
-        // Going on without it could let two isolates write one database.
-        throw StorageException(
-          'Cannot open the lock file of the database. Check that this '
-          'process may write to it',
-          path: isolateLock.path,
-        );
-      }
-      // lockUnsupported: this file system has no flock; the process-level
-      // lock below still applies.
-      if (result >= 0) fd = result;
-    }
-
-    final File file = File(p.join(canonical, ReaxDB.lockFileName));
-    final RandomAccessFile handle;
-    try {
-      handle = await file.open(mode: FileMode.append);
-      try {
-        await handle.lock(FileLock.exclusive);
-      } on FileSystemException catch (error) {
-        await handle.close();
-        throw DatabaseLockedException(
-          'Database at "$canonical" is locked by another process',
-          path: canonical,
-          cause: error,
-        );
-      }
-    } catch (_) {
-      if (fd != null) io!.unlock(fd);
-      rethrow;
-    }
-    try {
-      await handle.truncate(0);
-      await handle.setPosition(0);
-      await handle.writeString('$pid\n${DateTime.now().toIso8601String()}\n');
-    } catch (_) {
-      // The lock itself is what matters; the contents are informational.
-    }
-    final _DatabaseLock lock = _DatabaseLock._(fd, handle);
-    if (fd != null) {
-      io!.closeFinalizer.attach(
-        lock,
-        Pointer<Void>.fromAddress(fd),
-        detach: lock,
-      );
-    }
-    return lock;
-  }
-
-  Future<void> release() async {
-    if (_released) return;
-    _released = true;
-    try {
-      await _handle.unlock();
-    } catch (_) {
-      // Already released, for example because the file was removed.
-    }
-    try {
-      await _handle.close();
-    } catch (_) {
-      // Nothing further to do while closing.
-    }
-    final int? fd = _fd;
-    if (fd != null) {
-      final NativeIo io = NativeIo.instance!;
-      io.closeFinalizer.detach(this);
-      io.unlock(fd);
-    }
   }
 }
 
@@ -2871,21 +2723,20 @@ final class _DatabaseHeader {
     keyCheck: token,
   );
 
-  static File _file(String directory) =>
-      File(p.join(directory, ReaxDB.headerFileName));
-
-  /// Loads the header for [directory], creating it on first open.
+  /// Loads the header of the database [directory], creating it on first
+  /// open.
   ///
   /// Validates that [encryption] matches what the database was created with
   /// and reuses the persisted KDF salt so the same passphrase derives the
   /// same key on every open.
   static Future<_DatabaseHeader> load(
     String directory,
+    DatabaseSite site,
     EncryptionConfig encryption,
     int requestedSchemaVersion,
   ) async {
-    final File file = _file(directory);
-    if (!await file.exists()) {
+    final Uint8List? raw = await site.readHeader();
+    if (raw == null) {
       final _DatabaseHeader header = _DatabaseHeader(
         schemaVersion: requestedSchemaVersion,
         encryptionType: encryption.type.name,
@@ -2897,18 +2748,17 @@ final class _DatabaseHeader {
             : null,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
       );
-      await header.save(directory);
+      await header.save(site);
       return header;
     }
 
-    final Uint8List raw = await file.readAsBytes();
     final Map<String, dynamic> envelope;
     try {
       envelope = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
     } catch (error) {
       throw CorruptionException(
         'Database header is not readable JSON',
-        path: file.path,
+        path: site.headerPath,
         cause: error,
       );
     }
@@ -2917,7 +2767,7 @@ final class _DatabaseHeader {
     if (Crc32.compute(Uint8List.fromList(utf8.encode(payload))) != checksum) {
       throw CorruptionException(
         'Database header checksum mismatch',
-        path: file.path,
+        path: site.headerPath,
       );
     }
     final Map<String, dynamic> data =
@@ -2927,7 +2777,7 @@ final class _DatabaseHeader {
       throw CorruptionException(
         'Unsupported database header version $headerVersion '
         '(supported: $formatVersion)',
-        path: file.path,
+        path: site.headerPath,
       );
     }
 
@@ -2969,8 +2819,8 @@ final class _DatabaseHeader {
     );
   }
 
-  /// Writes this header into [directory] atomically.
-  Future<void> save(String directory) async {
+  /// Writes this header into [site] atomically.
+  Future<void> save(DatabaseSite site) {
     final String payload = jsonEncode(<String, dynamic>{
       'formatVersion': formatVersion,
       'schemaVersion': schemaVersion,
@@ -2984,11 +2834,7 @@ final class _DatabaseHeader {
       'payload': payload,
       'crc32': Crc32.compute(Uint8List.fromList(utf8.encode(payload))),
     });
-    final File target = _file(directory);
-    final File temporary = File('${target.path}.tmp');
-    await temporary.writeAsString(document, flush: true);
-    await temporary.rename(target.path);
-    syncDirectory(directory);
+    return site.writeHeader(utf8.encode(document));
   }
 }
 

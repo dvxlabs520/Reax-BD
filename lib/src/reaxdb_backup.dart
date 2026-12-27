@@ -46,7 +46,7 @@ final class _DigestSink implements Sink<Digest> {
 final class _ArchiveWriter {
   _ArchiveWriter(this._sink);
 
-  final IOSink _sink;
+  final Sink<List<int>> _sink;
   final _DigestSink _digest = _DigestSink();
   BytesBuilder _buffer = BytesBuilder(copy: false);
 
@@ -68,20 +68,19 @@ final class _ArchiveWriter {
     _buffer = BytesBuilder(copy: false);
   }
 
-  /// Writes the trailing digest and flushes.
-  Future<void> finish() async {
+  /// Writes the trailing digest.
+  void finish() {
     _drain();
     _hash.close();
     _sink.add(_digest.value!.bytes);
-    await _sink.flush();
   }
 }
 
-/// Buffered reader over an archive file.
+/// Buffered reader over an archive.
 final class _ArchiveReader {
   _ArchiveReader(this._file, this._path, this._end);
 
-  final RandomAccessFile _file;
+  final ArchiveSource _file;
   final String _path;
 
   /// Offset of the trailing digest: reading stops before it.
@@ -184,7 +183,7 @@ Future<EncryptionEngine?> _archiveEngine(
 
 Future<int> _exportArchive(
   ReaxDB db,
-  String archivePath,
+  Archive archive,
   EncryptionConfig encryption,
 ) async {
   final Uint8List? salt = encryption is Aes256PassphraseConfig
@@ -192,17 +191,8 @@ Future<int> _exportArchive(
       : null;
   final EncryptionEngine? cipher = await _archiveEngine(encryption, salt);
 
-  final File target = File(archivePath);
-  await target.parent.create(recursive: true);
-  final File temporary = File(
-    '$archivePath.tmp-${DateTime.now().microsecondsSinceEpoch}',
-  );
-  // Owner-only before any data is written: an archive may be plaintext.
-  await temporary.create();
-  restrictToOwner(temporary.path, directory: false);
-  final IOSink sink = temporary.openWrite();
   int entries = 0;
-  try {
+  await archive.write((Sink<List<int>> sink) async {
     final _ArchiveWriter out = _ArchiveWriter(sink);
     final ByteData head = ByteData(7)
       ..setUint32(0, ReaxDB.archiveMagic, Endian.big)
@@ -261,28 +251,21 @@ Future<int> _exportArchive(
     out
       ..addVarint(0)
       ..addVarint(entries);
-    await out.finish();
-    await sink.close();
-    await temporary.rename(target.path);
-    syncDirectory(target.parent.path);
-  } catch (_) {
-    await sink.close().catchError((Object _) {});
-    if (await temporary.exists()) await temporary.delete();
-    rethrow;
-  }
-  await db._logger.info('Exported $entries entries to $archivePath');
+    out.finish();
+  });
+  await db._logger.info('Exported $entries entries to ${archive.path}');
   return entries;
 }
 
-/// Verifies the trailing SHA-256 of the archive at [file] by streaming it.
-Future<void> _verifyArchiveDigest(File file, int length, int version) async {
-  if (version == 1) return _verifyVersion1Digest(file, length);
+/// Verifies the trailing SHA-256 of [archive] by streaming it.
+Future<void> _verifyArchiveDigest(Archive archive, int version) async {
+  if (version == 1) return _verifyVersion1Digest(archive);
   final _DigestSink digest = _DigestSink();
   final ByteConversionSink hash = sha256.startChunkedConversion(digest);
-  final RandomAccessFile handle = await file.open();
+  final ArchiveSource handle = await archive.open();
   try {
     int offset = 0;
-    final int bodyEnd = length - 32;
+    final int bodyEnd = handle.length - 32;
     while (offset < bodyEnd) {
       final int size = bodyEnd - offset < _archiveChunkBytes
           ? bodyEnd - offset
@@ -293,7 +276,7 @@ Future<void> _verifyArchiveDigest(File file, int length, int version) async {
       offset += chunk.length;
     }
     hash.close();
-    await _checkTrailer(handle, bodyEnd, digest.value!, file.path);
+    await _checkTrailer(handle, bodyEnd, digest.value!, archive.path);
   } finally {
     await handle.close();
   }
@@ -301,13 +284,13 @@ Future<void> _verifyArchiveDigest(File file, int length, int version) async {
 
 /// ReaxDB 2.0 hashed only the metadata and the body, not the header or the
 /// lengths in front of them.
-Future<void> _verifyVersion1Digest(File file, int length) async {
+Future<void> _verifyVersion1Digest(Archive archive) async {
   final _DigestSink digest = _DigestSink();
   final ByteConversionSink hash = sha256.startChunkedConversion(digest);
-  final RandomAccessFile handle = await file.open();
+  final ArchiveSource handle = await archive.open();
   try {
-    final int bodyEnd = length - 32;
-    final _ArchiveReader reader = _ArchiveReader(handle, file.path, bodyEnd);
+    final int bodyEnd = handle.length - 32;
+    final _ArchiveReader reader = _ArchiveReader(handle, archive.path, bodyEnd);
     await reader.readBytes(6);
     hash.add(await reader.readBytes(await reader.readVarint()));
     int remaining = await reader.readVarint();
@@ -322,11 +305,11 @@ Future<void> _verifyVersion1Digest(File file, int length) async {
     if (!reader.atEnd) {
       throw CorruptionException(
         'Archive trailer is malformed',
-        path: file.path,
+        path: archive.path,
         offset: reader.position,
       );
     }
-    await _checkTrailer(handle, bodyEnd, digest.value!, file.path);
+    await _checkTrailer(handle, bodyEnd, digest.value!, archive.path);
   } finally {
     await handle.close();
   }
@@ -334,7 +317,7 @@ Future<void> _verifyVersion1Digest(File file, int length) async {
 
 /// Throws unless the 32 bytes of [handle] at [offset] are [digest].
 Future<void> _checkTrailer(
-  RandomAccessFile handle,
+  ArchiveSource handle,
   int offset,
   Digest digest,
   String path,
@@ -353,268 +336,8 @@ Future<void> _checkTrailer(
   }
 }
 
-/// Retries [action] while Windows reports a sharing violation.
-///
-/// Windows refuses to rename or delete a file that any process still has
-/// open, and antivirus scanners and the search indexer open freshly written
-/// files for a moment. Elsewhere [action] runs once.
-Future<void> _retryWhileBusy(Future<void> Function() action) async {
-  for (int attempt = 1; ; attempt++) {
-    try {
-      await action();
-      return;
-    } on FileSystemException {
-      if (!Platform.isWindows || attempt >= 20) rethrow;
-      await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
-    }
-  }
-}
-
-/// Throws unless [path] may receive a restored database: it must be absent
-/// or empty, or, with [overwrite], hold a ReaxDB database.
-Future<void> _checkRestoreTarget(String path, bool overwrite) async {
-  final Directory target = Directory(path);
-  if (!await target.exists() || await target.list().isEmpty) return;
-  if (!overwrite) {
-    throw DatabaseLockedException(
-      'Target directory "$path" is not empty. Pass overwrite: true to '
-      'replace the ReaxDB database in it.',
-      path: path,
-    );
-  }
-  if (!await File(p.join(path, ReaxDB.headerFileName)).exists()) {
-    throw DatabaseLockedException(
-      'Target directory "$path" is not empty and is not a ReaxDB database. '
-      'importFrom only replaces ReaxDB databases; choose an empty or new '
-      'directory.',
-      path: path,
-    );
-  }
-}
-
-/// Moves a restored database from [staging] to [path], replacing what is
-/// there only when [overwrite] allows it and the target is a ReaxDB
-/// database (or empty), under that database's own lock.
-/// File written into a staging directory once its restore is complete,
-/// before it is moved into place. It tells [_recoverInterruptedRestore]
-/// that the staged database may finish replacing the original.
-const String _restoreCompleteMarker = 'RESTORE_COMPLETE';
-
-/// Finishes or undoes a restore into [path] that a crash interrupted while
-/// swapping directories, so the next open never sees an empty database.
-///
-/// It acts only when [path] holds no database (no header file), which
-/// happens exactly when the swap stopped between moving the original away
-/// and moving the restored copy in. A complete restore is then moved into
-/// place; without one, the original goes back. Files something else created
-/// in [path] meanwhile are kept.
-///
-/// When [path] holds a database, original copies left behind by a finished
-/// swap are deleted, and so is what an interrupted restore or rekey left
-/// next to it, once old enough that no process can still be using it.
-///
-/// When [path] is a link, all of this happens where it points, as in
-/// [_importArchive].
-Future<void> _recoverInterruptedRestore(String path) async {
-  final String absolute = p.absolute(await _followLink(path));
-  final Directory parent = Directory(p.dirname(absolute));
-  if (!await parent.exists()) return;
-  final String base = p.basename(absolute);
-  final List<Directory> staged = <Directory>[];
-  final List<File> rekeyArchives = <File>[];
-  final List<Directory> replaced = <Directory>[];
-  // Windows paths compare without regard to case (and the canonical path
-  // is lowercased there).
-  bool startsWith(String name, String prefix) => Platform.isWindows
-      ? name.toLowerCase().startsWith(prefix.toLowerCase())
-      : name.startsWith(prefix);
-  await for (final FileSystemEntity entity in parent.list()) {
-    final String name = p.basename(entity.path);
-    if (entity is File && startsWith(name, '$base.rekey-')) {
-      rekeyArchives.add(entity);
-    }
-    if (entity is! Directory) continue;
-    if (startsWith(name, '$base.importing-')) staged.add(entity);
-    if (startsWith(name, '$base.replaced-')) replaced.add(entity);
-  }
-  if (staged.isEmpty && replaced.isEmpty && rekeyArchives.isEmpty) return;
-  // The names end in a timestamp: the newest sorts last.
-  int byName(Directory a, Directory b) => a.path.compareTo(b.path);
-  staged.sort(byName);
-  replaced.sort(byName);
-
-  final Directory target = Directory(absolute);
-  final bool targetMissing = !await File(
-    p.join(absolute, ReaxDB.headerFileName),
-  ).exists();
-  if (targetMissing) {
-    Directory? complete;
-    for (final Directory dir in staged.reversed) {
-      if (await File(p.join(dir.path, _restoreCompleteMarker)).exists()) {
-        complete = dir;
-        break;
-      }
-    }
-    final Directory? source =
-        complete ?? (replaced.isEmpty ? null : replaced.last);
-    if (source == null) return;
-    if (await target.exists()) {
-      // Nobody holds a lock on a directory without a database.
-      await _moveEntries(target, source, owned: _isLockEntry);
-      await _retryWhileBusy(() => target.delete(recursive: true));
-    }
-    await _retryWhileBusy(() => source.rename(absolute));
-    syncDirectory(parent.path);
-    if (identical(source, complete)) staged.remove(source);
-    replaced.remove(source);
-  }
-  final File marker = File(p.join(absolute, _restoreCompleteMarker));
-  if (await marker.exists()) await marker.delete();
-  // The database is in place, so nothing below may keep it from opening:
-  // what cannot be deleted now is tried again by the next open.
-  Future<void> bestEffort(Future<void> Function() cleanup) async {
-    try {
-      await cleanup();
-    } on FileSystemException {
-      // See above.
-    }
-  }
-
-  for (final Directory old in replaced) {
-    await bestEffort(() => _discardReplaced(old, absolute));
-  }
-  // A rekey archive is encrypted with a key that died with its process. A
-  // staged restore is complete or not, but the database in place is newer
-  // knowledge than either; left behind, it would come back if the user
-  // deleted the database later.
-  for (final FileSystemEntity leftover in <FileSystemEntity>[
-    ...rekeyArchives,
-    ...staged,
-  ]) {
-    if (_isAbandoned(leftover.path)) {
-      await bestEffort(
-        () => _retryWhileBusy(() => leftover.delete(recursive: true)),
-      );
-    }
-  }
-}
-
-/// Where [path] points when it is a link, even to something that does not
-/// exist (a restore through the link that a crash interrupted), else [path].
-Future<String> _followLink(String path) async {
-  // The bound is the usual one of operating systems, for a link to itself.
-  for (int i = 0; i < 40 && await FileSystemEntity.isLink(path); i++) {
-    final String parent = await Directory(
-      p.dirname(p.absolute(path)),
-    ).resolveSymbolicLinks();
-    path = p.normalize(p.join(parent, await Link(path).target()));
-  }
-  return path;
-}
-
-/// How old a temporary file of a restore or rekey must be before it counts
-/// as abandoned rather than in use by another process.
-const Duration _abandonedAfter = Duration(days: 1);
-
-/// Whether [path], whose name carries the time it was created in
-/// microseconds (`...-<micros>` or `...-<micros>.rxdb`), is abandoned.
-bool _isAbandoned(String path) {
-  final String name = p.basename(path);
-  final int? micros = int.tryParse(
-    name.substring(name.lastIndexOf('-') + 1).replaceFirst('.rxdb', ''),
-  );
-  // A plausible time, so a directory of the user that happens to be called
-  // `<database>.importing-2` is never taken for one of these.
-  return micros != null &&
-      micros > DateTime.utc(2024).microsecondsSinceEpoch &&
-      DateTime.now().microsecondsSinceEpoch - micros >
-          _abandonedAfter.inMicroseconds;
-}
-
-/// Whether [name] is a file or directory ReaxDB itself keeps in a database
-/// directory.
-bool _isDatabaseEntry(String name) =>
-    _isLockEntry(name) ||
-    name == ReaxDB.headerFileName ||
-    name == _restoreCompleteMarker ||
-    name.startsWith('${ReaxDB.headerFileName}.') ||
-    LsmStorageEngine.ownsEntry(name);
-
-bool _isLockEntry(String name) =>
-    name == ReaxDB.lockFileName || name == _DatabaseLock.isolateLockFileName;
-
-/// Moves every entry of [from] that is not [owned] to [to], under another
-/// name when [to] already has an entry called the same.
-Future<void> _moveEntries(
-  Directory from,
-  Directory to, {
-  required bool Function(String name) owned,
-}) async {
-  if (!await from.exists()) return;
-  await for (final FileSystemEntity entity in from.list(followLinks: false)) {
-    final String name = p.basename(entity.path);
-    if (owned(name)) continue;
-    await to.create(recursive: true);
-    String destination = p.join(to.path, name);
-    if (await FileSystemEntity.type(destination, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      destination =
-          '$destination.kept-${DateTime.now().microsecondsSinceEpoch}';
-    }
-    await _retryWhileBusy(() => entity.rename(destination));
-  }
-}
-
-/// Deletes [old], a database that a restore into [path] replaced, after
-/// moving to [path] whatever in it is not ReaxDB's: files of the app, or
-/// those of a 1.x database opened with [LegacyMigrationMode.off].
-Future<void> _discardReplaced(Directory old, String path) async {
-  await _moveEntries(old, Directory(path), owned: _isDatabaseEntry);
-  await _moveEntries(
-    Directory(p.join(old.path, 'wal')),
-    Directory(p.join(path, 'wal')),
-    owned: WriteAheadLog.ownsFile,
-  );
-  await _retryWhileBusy(() => old.delete(recursive: true));
-}
-
-Future<void> _installRestoredDatabase(
-  Directory staging,
-  String path,
-  bool overwrite,
-) async {
-  // Checked again: the target may have changed while the archive restored.
-  await _checkRestoreTarget(path, overwrite);
-  final Directory target = Directory(path);
-  if (await target.exists() && await target.list().isEmpty) {
-    await _retryWhileBusy(target.delete);
-  }
-  if (!await target.exists()) {
-    await _retryWhileBusy(() => staging.rename(path));
-    syncDirectory(p.dirname(p.absolute(path)));
-    await File(p.join(path, _restoreCompleteMarker)).delete();
-    return;
-  }
-  // Taking the existing database's lock proves no instance has it open, so
-  // it is never replaced underneath one. The lock is released before the
-  // rename because Windows cannot rename a directory holding an open file.
-  final _DatabaseLock lock = await _DatabaseLock.acquire(
-    ReaxDB._canonicalize(path),
-  );
-  await lock.release();
-  final String replaced =
-      '$path.replaced-${DateTime.now().microsecondsSinceEpoch}';
-  // A crash between these two renames leaves [path] missing; the next open
-  // finishes the swap (see _recoverInterruptedRestore).
-  await _retryWhileBusy(() => target.rename(replaced));
-  await _retryWhileBusy(() => staging.rename(path));
-  syncDirectory(p.dirname(p.absolute(path)));
-  await File(p.join(path, _restoreCompleteMarker)).delete();
-  await _discardReplaced(Directory(replaced), path);
-}
-
 Future<ReaxDB> _importArchive({
-  required String archivePath,
+  required Archive archive,
   required String path,
   required EncryptionConfig encryption,
   required EncryptionConfig? archiveEncryption,
@@ -625,25 +348,20 @@ Future<ReaxDB> _importArchive({
   // link is followed: renaming would replace the link itself and leave the
   // old database, perhaps the unencrypted one, where it points.
   final String requested = p.normalize(path);
-  path = await _followLink(requested);
-  final File file = File(archivePath);
-  if (!await file.exists()) {
-    throw CorruptionException(
-      'Archive not found: $archivePath',
-      path: archivePath,
-    );
-  }
-  final int length = await file.length();
-  if (length < 6 + 32) {
-    throw CorruptionException(
-      'Archive is too small to be a ReaxDB export',
-      path: archivePath,
-    );
-  }
-  final RandomAccessFile probe = await file.open();
+  path = await databaseHost.resolveRestoreTarget(requested);
+  final String archivePath = archive.path;
+  final int length;
   final int magic;
   final int version;
+  final ArchiveSource probe = await archive.open();
   try {
+    length = probe.length;
+    if (length < 6 + 32) {
+      throw CorruptionException(
+        'Archive is too small to be a ReaxDB export',
+        path: archivePath,
+      );
+    }
     final ByteData head = ByteData.sublistView(await probe.read(6));
     magic = head.getUint32(0, Endian.big);
     version = head.getUint16(4, Endian.big);
@@ -667,16 +385,14 @@ Future<ReaxDB> _importArchive({
   }
   // Nothing is written before the whole file checks out, or before the
   // target is known to be usable.
-  await _verifyArchiveDigest(file, length, version);
-  await _checkRestoreTarget(path, overwrite);
+  await _verifyArchiveDigest(archive, version);
+  await databaseHost.checkRestoreTarget(path, overwrite: overwrite);
 
   // Restore into a sibling staging directory and move it into place only
   // once complete: a failure or a crash midway never leaves a half-restored
   // database at [path].
-  final Directory staging = Directory(
-    '${p.absolute(path)}.importing-${DateTime.now().microsecondsSinceEpoch}',
-  );
-  final RandomAccessFile handle = await file.open();
+  final String staging = databaseHost.createStaging(path);
+  final ArchiveSource handle = await archive.open();
   ReaxDB? db;
   int schemaVersion = 1;
   try {
@@ -749,7 +465,7 @@ Future<ReaxDB> _importArchive({
     // Local even with debugOpenInBackground: the restore below writes
     // through this instance's own pipeline.
     db = await ReaxDB._openLocal(
-      path: staging.path,
+      path: staging,
       encryption: encryption,
       syncMode: syncMode,
       schemaVersion: schemaVersion,
@@ -834,21 +550,10 @@ Future<ReaxDB> _importArchive({
     }
     await restored.close();
     db = null;
-    // Durable before the swap: it is what lets a crash midway be finished.
-    final File marker = File(p.join(staging.path, _restoreCompleteMarker));
-    final RandomAccessFile markerFile = await marker.open(mode: FileMode.write);
-    try {
-      await markerFile.flush();
-    } finally {
-      await markerFile.close();
-    }
-    syncDirectory(staging.path);
-    await _installRestoredDatabase(staging, path, overwrite);
+    await databaseHost.installStaging(staging, path, overwrite: overwrite);
   } catch (_) {
     await db?.close();
-    if (await staging.exists()) {
-      await _retryWhileBusy(() => staging.delete(recursive: true));
-    }
+    await databaseHost.discardStaging(staging);
     rethrow;
   } finally {
     await handle.close();

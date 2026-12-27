@@ -674,7 +674,10 @@ final class _BackgroundReaxDB extends ReaxDB {
     final _EngineState state;
     final List<LogOutput> outputs = _logger.outputs;
     try {
-      final void Function() reopenLogs = await _releaseLogFiles(outputs);
+      final void Function() reopenLogs = await databaseHost.releaseLogFiles(
+        _path,
+        outputs,
+      );
       try {
         state = await _client.call(_opRekey, newEncryption) as _EngineState;
       } finally {
