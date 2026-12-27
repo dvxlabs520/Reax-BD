@@ -1417,12 +1417,10 @@ final class ReaxDB {
     int? limit,
     bool reverse,
   ) {
-    final Iterable<ReaxEntry<T>> entries = memory
-        .entries(start, end, reverse: reverse)
-        .map(_entryOf<T>);
-    return _WhileOpen<ReaxEntry<T>>(
+    return _EntriesNow<T>(
       this,
-      limit == null ? entries : entries.take(max(0, limit)),
+      memory.entries(start, end, reverse: reverse),
+      limit == null ? null : max(0, limit),
     );
   }
 
@@ -2763,34 +2761,62 @@ final class ReaxTransaction {
   }
 }
 
-/// Entries that can be read while their database is open. Closing it in the
-/// middle of a loop is an error, not the end of the entries.
-final class _WhileOpen<E> extends Iterable<E> {
-  const _WhileOpen(this._db, this._entries);
+/// The entries of a database in memory, for as long as it is open.
+final class _EntriesNow<T> extends Iterable<ReaxEntry<T>> {
+  const _EntriesNow(this._db, this._entries, this._limit);
 
   final ReaxDB _db;
-  final Iterable<E> _entries;
+  final Iterable<MemoryEntry> _entries;
+  final int? _limit;
 
   @override
-  Iterator<E> get iterator {
+  Iterator<ReaxEntry<T>> get iterator {
     _db._ensureOpen();
-    return _WhileOpenIterator<E>(_db, _entries.iterator);
+    return _EntriesNowIterator<T>(_db, _entries.iterator, _limit);
   }
 }
 
-final class _WhileOpenIterator<E> implements Iterator<E> {
-  const _WhileOpenIterator(this._db, this._entries);
+/// One iterator for all it takes to go through entries, instead of one
+/// around the other for each: this is the fastest way to read them all.
+final class _EntriesNowIterator<T> implements Iterator<ReaxEntry<T>> {
+  _EntriesNowIterator(this._db, this._entries, this._limit);
 
   final ReaxDB _db;
-  final Iterator<E> _entries;
+  final Iterator<MemoryEntry> _entries;
+  final int? _limit;
+  int _count = 0;
+
+  /// Whether a map read from memory is a [T] as it is.
+  final bool _anyMap = <CopyOnWriteMap>[] is List<T>;
+
+  ReaxEntry<T>? _current;
 
   @override
-  E get current => _entries.current;
+  ReaxEntry<T> get current => _current!;
 
   @override
   bool moveNext() {
     _db._ensureOpen();
-    return _entries.moveNext();
+    final int? limit = _limit;
+    if ((limit != null && _count >= limit) || !_entries.moveNext()) {
+      _current = null;
+      return false;
+    }
+    _count++;
+    final MemoryEntry entry = _entries.current;
+    if (_anyMap) {
+      final Object? value = entry.value;
+      if (value is Map<String, dynamic>) {
+        _current = ReaxEntry<T>(
+          key: entry.key,
+          value: CopyOnWriteMap(value) as T,
+          expiresAt: entry.expiresAt,
+        );
+        return true;
+      }
+    }
+    _current = ReaxDB._entryOf<T>(entry);
+    return true;
   }
 }
 

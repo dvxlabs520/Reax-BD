@@ -2,6 +2,7 @@
 /// and going through everything.
 library;
 
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
@@ -35,6 +36,125 @@ void main() {
     keepInMemory: memory,
     syncMode: SyncMode.none,
   );
+
+  test('documents of any shape read the same as from disk', () async {
+    final Random random = Random(7);
+    Object? value(int depth) => switch (random.nextInt(depth == 0 ? 5 : 7)) {
+      0 => null,
+      1 => random.nextInt(1000),
+      2 => 'text ${random.nextInt(9)}',
+      3 => random.nextBool(),
+      4 => random.nextDouble(),
+      5 => <Object?>[
+        for (int i = random.nextInt(4); i > 0; i--) value(depth - 1),
+      ],
+      _ => <String, Object?>{
+        for (int i = random.nextInt(4); i > 0; i--)
+          'f${random.nextInt(9)}': value(depth - 1),
+      },
+    };
+    final Map<String, Object?> data = <String, Object?>{
+      // More different names than are shared, some very long, one empty.
+      for (int i = 0; i < 1500; i++)
+        'doc:${i.toString().padLeft(4, '0')}': <String, Object?>{
+          for (int f = random.nextInt(6); f > 0; f--)
+            'field ${random.nextInt(12)}': value(2),
+          'own $i': i,
+          if (i % 50 == 0) 'long $i' * 40: value(1),
+          if (i % 70 == 0) '': i,
+        },
+      for (int i = 0; i < 40; i++) 'other:$i': value(1),
+    };
+    final ReaxDB memory = await open('shapes_memory');
+    final ReaxDB disk = await open('shapes_disk', memory: false);
+    for (final ReaxDB db in <ReaxDB>[memory, disk]) {
+      await db.putBatch(data);
+    }
+
+    // As text, because the order of the fields has to be the same too.
+    final List<String> expected = <String>[
+      for (final Object? entry in _plain(await disk.scan<Object?>().toList()))
+        '$entry',
+    ];
+    expect(expected, hasLength(data.length));
+    for (int pass = 0; pass < 2; pass++) {
+      expect(<String>[
+        for (final Object? entry in _plain(memory.scanSync<Object?>()))
+          '$entry',
+      ], expected);
+    }
+    await memory.close();
+    final ReaxDB again = await open('shapes_memory');
+    expect(<String>[
+      for (final Object? entry in _plain(again.scanSync<dynamic>())) '$entry',
+    ], expected);
+  });
+
+  test('limits and types of scanSync are those of scan', () async {
+    final ReaxDB memory = await open('limits_memory');
+    final ReaxDB disk = await open('limits_disk', memory: false);
+    for (final ReaxDB db in <ReaxDB>[memory, disk]) {
+      await db.putBatch(<String, Object?>{
+        for (int i = 0; i < 9; i++) 'm:$i': <String, Object?>{'i': i},
+        'n': null,
+        's': 'text',
+      });
+    }
+    Future<Object?> result(FutureOr<List<ReaxEntry<Object?>>> Function() f) =>
+        Future<Object?>.sync(() async {
+          try {
+            return _plain(await f());
+          } on SerializationException catch (error) {
+            return error.message;
+          }
+        });
+    Future<void> same<T>() async {
+      for (final int? limit in <int?>[null, -1, 0, 1, 9, 10, 11, 12]) {
+        for (final bool reverse in <bool>[false, true]) {
+          expect(
+            await result(
+              () => memory.scanSync<T>(limit: limit, reverse: reverse).toList(),
+            ),
+            await result(
+              () => disk.scan<T>(limit: limit, reverse: reverse).toList(),
+            ),
+            reason: '$T, limit $limit, reverse $reverse',
+          );
+        }
+      }
+    }
+
+    await same<Object?>();
+    await same<Object>();
+    await same<dynamic>();
+    await same<String>();
+    await same<Map<String, dynamic>>();
+    await same<Map<String, dynamic>?>();
+    await same<Map<dynamic, dynamic>>();
+    await same<LinkedHashMap<String, dynamic>>();
+
+    // The same iterable can be gone through again, and by two at once.
+    final Iterable<ReaxEntry<Object?>> all = memory.scanSync<Object?>(limit: 3);
+    expect(all.length, 3);
+    final Iterator<ReaxEntry<Object?>> one = all.iterator..moveNext();
+    final Iterator<ReaxEntry<Object?>> two = all.iterator;
+    while (two.moveNext()) {}
+    expect(one.current.key, 'm:0');
+    expect(one.moveNext(), isTrue);
+    expect(one.current.key, 'm:1');
+    expect(two.moveNext(), isFalse);
+  });
+
+  test('a document that is changed leaves the stored one as it is', () async {
+    final ReaxDB db = await open('changed');
+    await db.put('a', <String, Object?>{'n': 1});
+    for (final ReaxEntry<Map<String, dynamic>> entry
+        in db.scanSync<Map<String, dynamic>>()) {
+      entry.value['n'] = 2;
+      entry.value['new'] = true;
+    }
+    expect(db.getSync<Object>('a'), <String, Object?>{'n': 1});
+  });
 
   group('MemoryStore', () {
     test('entries and countBetween match a sorted list', () {

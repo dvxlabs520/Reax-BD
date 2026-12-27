@@ -26,6 +26,33 @@ abstract interface class MemoryEntry {
   bool isExpiredAt(DateTime now);
 }
 
+/// The names of the fields of the documents decoded so far.
+final Map<String, String> _names = <String, String>{};
+
+/// More names than this, or longer ones, are not those of fields: they are
+/// data, such as ids.
+const int _maxNames = 1024;
+const int _maxNameLength = 64;
+
+/// [value] with field names that are the same objects in every document, not
+/// new ones in each. It takes less memory, and a loop over many documents
+/// finds a field faster when its name is always the same object.
+Object? _withSharedNames(Object? value) {
+  if (value is! Map<String, dynamic>) return value;
+  final Map<String, dynamic> shared = <String, dynamic>{};
+  value.forEach((String name, dynamic field) {
+    String? known = _names[name];
+    if (known == null) {
+      if (_names.length < _maxNames && name.length <= _maxNameLength) {
+        _names[name] = name;
+      }
+      known = name;
+    }
+    shared[known] = field;
+  });
+  return shared;
+}
+
 /// What the store holds for a key. Writing to the key again changes it, so a
 /// walk goes from one entry to the next without looking keys up.
 final class _Slot implements MemoryEntry {
@@ -46,7 +73,7 @@ final class _Slot implements MemoryEntry {
   Object? get value => _envelope == null ? _value : _decode();
 
   Object? _decode() {
-    _value = RecordEnvelope.decode(_envelope!).value;
+    _value = _withSharedNames(RecordEnvelope.decode(_envelope!).value);
     _envelope = null;
     return _value;
   }

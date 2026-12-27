@@ -629,11 +629,14 @@ final List<_Scenario> _scenarios = <_Scenario>[
     if (count != n) throw StateError('values saw $count of $n');
     return r.finish(itemsPerSample: n, note: 'ops/s = documents per second');
   }),
-  // The same once every document has been read before, which is when
-  // ReaxDB has them all decoded in memory. Both loops read a field.
+  // The same with a database that was opened again, so that both have read
+  // the documents from disk, and after a first pass, which is when ReaxDB has
+  // them all decoded in memory. Both loops read a field.
   _Scenario('iterate again    ReaxDB scanPrefixSync', (p, n, _) async {
-    final ReaxDB db = await _reax(p, memory: true);
+    ReaxDB db = await _reax(p, memory: true);
     await _fillReax(db, n);
+    await db.close();
+    db = await _reax(p, memory: true);
     int pass() {
       int c = 0;
       for (final ReaxEntry<Map<String, dynamic>> entry
@@ -647,8 +650,10 @@ final List<_Scenario> _scenarios = <_Scenario>[
     return _passes(n, pass);
   }),
   _Scenario('iterate again    Hive values', (p, n, _) async {
-    final Box<Map<dynamic, dynamic>> box = await _hive(p);
+    Box<Map<dynamic, dynamic>> box = await _hive(p);
     await _fillHive(box, n);
+    await box.close();
+    box = await _hive(p);
     int pass() {
       int c = 0;
       for (final Map<dynamic, dynamic> value in box.values) {
