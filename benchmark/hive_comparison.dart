@@ -319,6 +319,16 @@ int _dirBytes(String path) {
 
 String _mb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
+/// Times 20 passes over [n] documents.
+_Result _passes(int n, int Function() pass) {
+  final _Recorder r = _Recorder(20);
+  for (int i = 0; i < 20; i++) {
+    final int count = r.timeSync(pass);
+    if (count != n) throw StateError('a pass saw $count of $n');
+  }
+  return r.finish(itemsPerSample: n, note: 'ops/s = documents per second');
+}
+
 // -- scenarios --------------------------------------------------------------------
 
 final class _Scenario {
@@ -618,6 +628,37 @@ final List<_Scenario> _scenarios = <_Scenario>[
     });
     if (count != n) throw StateError('values saw $count of $n');
     return r.finish(itemsPerSample: n, note: 'ops/s = documents per second');
+  }),
+  // The same once every document has been read before, which is when
+  // ReaxDB has them all decoded in memory. Both loops read a field.
+  _Scenario('iterate again    ReaxDB scanPrefixSync', (p, n, _) async {
+    final ReaxDB db = await _reax(p, memory: true);
+    await _fillReax(db, n);
+    int pass() {
+      int c = 0;
+      for (final ReaxEntry<Map<String, dynamic>> entry
+          in db.scanPrefixSync<Map<String, dynamic>>('doc:')) {
+        if (entry.value['score'] as int >= 0) c++;
+      }
+      return c;
+    }
+
+    pass();
+    return _passes(n, pass);
+  }),
+  _Scenario('iterate again    Hive values', (p, n, _) async {
+    final Box<Map<dynamic, dynamic>> box = await _hive(p);
+    await _fillHive(box, n);
+    int pass() {
+      int c = 0;
+      for (final Map<dynamic, dynamic> value in box.values) {
+        if (value['score'] as int >= 0) c++;
+      }
+      return c;
+    }
+
+    pass();
+    return _passes(n, pass);
   }),
   // Finding the documents of one category (a fifth of the data).
   _Scenario('query            ReaxDB indexed', (p, n, _) async {

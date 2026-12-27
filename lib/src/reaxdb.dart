@@ -1214,8 +1214,12 @@ final class ReaxDB {
     if (value is List && <int>[] is T && value.every((Object? v) => v is int)) {
       return List<int>.from(value) as T;
     }
+    // The maps and lists read from memory are not those of the SDK, which
+    // only shows when asking for one of its classes, such as LinkedHashMap.
+    final Object? plain = plainCopy(value);
+    if (plain is T) return plain;
     throw SerializationException(
-      'Value stored under ${Redaction.key(key)} is a ${value.runtimeType}, '
+      'Value stored under ${Redaction.key(key)} is a ${plain.runtimeType}, '
       'which is not a $T',
     );
   }
@@ -1406,7 +1410,7 @@ final class ReaxDB {
         '$instead, which works in both modes.',
       ));
 
-  static Iterable<ReaxEntry<T>> _entriesNow<T>(
+  Iterable<ReaxEntry<T>> _entriesNow<T>(
     MemoryStore memory,
     String? start,
     String? end,
@@ -1416,7 +1420,10 @@ final class ReaxDB {
     final Iterable<ReaxEntry<T>> entries = memory
         .entries(start, end, reverse: reverse)
         .map(_entryOf<T>);
-    return limit == null ? entries : entries.take(max(0, limit));
+    return _WhileOpen<ReaxEntry<T>>(
+      this,
+      limit == null ? entries : entries.take(max(0, limit)),
+    );
   }
 
   /// The entries as they are now, like a storage engine scan.
@@ -2747,6 +2754,37 @@ final class ReaxTransaction {
     final (_EngineClient, int)? remote = _remote;
     if (remote != null) return remote.$1.call(_opTxDelete, remote.$2, key);
     return _tx.delete(key);
+  }
+}
+
+/// Entries that can be read while their database is open. Closing it in the
+/// middle of a loop is an error, not the end of the entries.
+final class _WhileOpen<E> extends Iterable<E> {
+  const _WhileOpen(this._db, this._entries);
+
+  final ReaxDB _db;
+  final Iterable<E> _entries;
+
+  @override
+  Iterator<E> get iterator {
+    _db._ensureOpen();
+    return _WhileOpenIterator<E>(_db, _entries.iterator);
+  }
+}
+
+final class _WhileOpenIterator<E> implements Iterator<E> {
+  const _WhileOpenIterator(this._db, this._entries);
+
+  final ReaxDB _db;
+  final Iterator<E> _entries;
+
+  @override
+  E get current => _entries.current;
+
+  @override
+  bool moveNext() {
+    _db._ensureOpen();
+    return _entries.moveNext();
   }
 }
 

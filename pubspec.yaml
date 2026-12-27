@@ -1,6 +1,6 @@
 name: reaxdb_dart
 description: "Hive alternative that never loses a write: pure Dart NoSQL database for Flutter with queries, indexes, transactions, AES-256 encryption and one-call migration from Hive."
-version: 2.8.0
+version: 2.8.1
 homepage: https://github.com/dvxlabs520/Reax-BD
 repository: https://github.com/dvxlabs520/Reax-BD
 issue_tracker: https://github.com/dvxlabs520/Reax-BD/issues

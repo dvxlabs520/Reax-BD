@@ -21,6 +21,20 @@ Object? shareValue(Object? value) {
   return value;
 }
 
+/// [value] with the ordinary maps and lists of the SDK, all of them new, in
+/// place of the ones made by [shareValue].
+Object? plainCopy(Object? value) => switch (value) {
+  final Map<String, dynamic> map => <String, dynamic>{
+    for (final MapEntry<String, dynamic> entry in map.entries)
+      entry.key: plainCopy(entry.value),
+  },
+  Uint8List() => value,
+  final List<dynamic> list => <dynamic>[
+    for (final Object? element in list) plainCopy(element),
+  ],
+  _ => value,
+};
+
 /// Whether [shareValue] returns [value] itself.
 bool _isPlain(Object? value) =>
     value is String || value is num || (value is! Map && value is! List);
@@ -34,6 +48,10 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
   /// The shared map, or this map's own one once [_own].
   Map<String, dynamic> _map;
   bool _own = false;
+
+  /// Counts the keys added and removed, which a loop over this map must not
+  /// do: like that of any map, it then ends with an error.
+  int _changes = 0;
 
   /// Whether every value of the shared map can be handed out as it is.
   bool? _plain;
@@ -63,16 +81,30 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
   }
 
   @override
-  void operator []=(String key, dynamic value) => _mine[key] = value;
+  void operator []=(String key, dynamic value) {
+    final Map<String, dynamic> mine = _mine;
+    final int length = mine.length;
+    mine[key] = value;
+    if (mine.length != length) _changes++;
+  }
 
   @override
-  dynamic remove(Object? key) =>
-      _map.containsKey(key) ? _mine.remove(key) : null;
+  dynamic remove(Object? key) {
+    if (!_map.containsKey(key)) return null;
+    _changes++;
+    return _mine.remove(key);
+  }
 
   @override
   void clear() {
-    _map = <String, dynamic>{};
-    _own = true;
+    if (_map.isEmpty) return;
+    _changes++;
+    if (_own) {
+      _map.clear();
+    } else {
+      _map = <String, dynamic>{};
+      _own = true;
+    }
   }
 
   @override
@@ -88,35 +120,118 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
   bool get isNotEmpty => _map.isNotEmpty;
 
   @override
-  void forEach(void Function(String key, dynamic value) action) =>
-      _readable.forEach(action);
+  void forEach(void Function(String key, dynamic value) action) {
+    final Map<String, dynamic> readable = _readable;
+    if (_own) return readable.forEach(action);
+    final Iterator<MapEntry<String, dynamic>> all = entries.iterator;
+    while (all.moveNext()) {
+      action(all.current.key, all.current.value);
+    }
+  }
 
   // Views, like those of any map: they show the changes made later.
 
   @override
-  Iterable<String> get keys => _View<String>(() => _map.keys);
+  Iterable<String> get keys => _Keys(this);
 
   @override
-  Iterable<dynamic> get values => _View<dynamic>(() => _readable.values);
+  Iterable<dynamic> get values => _Values(this);
 
   @override
-  Iterable<MapEntry<String, dynamic>> get entries =>
-      _View<MapEntry<String, dynamic>>(() => _readable.entries);
+  Iterable<MapEntry<String, dynamic>> get entries => _Entries(this);
 }
 
-final class _View<E> extends Iterable<E> {
-  const _View(this._current);
+/// What [CopyOnWriteMap.keys], `values` and `entries` have in common.
+abstract base class _View<E> extends Iterable<E> {
+  const _View(this._of);
 
-  final Iterable<E> Function() _current;
-
-  @override
-  Iterator<E> get iterator => _current().iterator;
+  final CopyOnWriteMap _of;
 
   @override
-  int get length => _current().length;
+  int get length => _of.length;
 
   @override
-  bool get isEmpty => _current().isEmpty;
+  bool get isEmpty => _of.isEmpty;
+}
+
+final class _Keys extends _View<String> {
+  const _Keys(super._of);
+
+  @override
+  Iterator<String> get iterator => _of._own
+      ? _of._map.keys.iterator
+      : _SharedIterator<String, String>(
+          _of,
+          _of._map.keys.iterator,
+          (String key) => key,
+        );
+
+  @override
+  bool contains(Object? element) => _of.containsKey(element);
+}
+
+final class _Values extends _View<dynamic> {
+  const _Values(super._of);
+
+  @override
+  Iterator<dynamic> get iterator {
+    final Map<String, dynamic> readable = _of._readable;
+    if (_of._own) return readable.values.iterator;
+    return _SharedIterator<MapEntry<String, dynamic>, dynamic>(
+      _of,
+      readable.entries.iterator,
+      (MapEntry<String, dynamic> entry) =>
+          _of._own ? _of._map[entry.key] : entry.value,
+    );
+  }
+}
+
+final class _Entries extends _View<MapEntry<String, dynamic>> {
+  const _Entries(super._of);
+
+  @override
+  Iterator<MapEntry<String, dynamic>> get iterator {
+    final Map<String, dynamic> readable = _of._readable;
+    if (_of._own) return readable.entries.iterator;
+    return _SharedIterator<
+      MapEntry<String, dynamic>,
+      MapEntry<String, dynamic>
+    >(
+      _of,
+      readable.entries.iterator,
+      (MapEntry<String, dynamic> entry) => _of._own
+          ? MapEntry<String, dynamic>(entry.key, _of._map[entry.key])
+          : entry,
+    );
+  }
+}
+
+/// Goes through the shared entries of a map that may get its own ones on the
+/// way, and behaves as if it always had them: a value changed meanwhile is
+/// found changed, and adding or removing a key is an error.
+final class _SharedIterator<S, E> implements Iterator<E> {
+  _SharedIterator(this._of, this._shared, this._element)
+    : _changes = _of._changes;
+
+  final CopyOnWriteMap _of;
+  final Iterator<S> _shared;
+  final E Function(S shared) _element;
+  final int _changes;
+  E? _current;
+
+  @override
+  E get current => _current as E;
+
+  @override
+  bool moveNext() {
+    if (_of._changes != _changes) throw ConcurrentModificationError(_of);
+    if (_shared.moveNext()) {
+      _current = _element(_shared.current);
+      return true;
+    }
+    _current = null;
+    return false;
+  }
 }
 
 /// A copy of a list that is made when it is needed.
@@ -159,14 +274,15 @@ final class CopyOnWriteList extends ListBase<dynamic> {
   void add(dynamic element) => _mine.add(element);
 
   @override
-  void addAll(Iterable<dynamic> iterable) => _mine.addAll(iterable);
+  void addAll(Iterable<dynamic> iterable) =>
+      _mine.addAll(identical(iterable, this) ? _mine : iterable);
 
   @override
   void insert(int index, dynamic element) => _mine.insert(index, element);
 
   @override
   void insertAll(int index, Iterable<dynamic> iterable) =>
-      _mine.insertAll(index, iterable);
+      _mine.insertAll(index, identical(iterable, this) ? _mine : iterable);
 
   @override
   dynamic removeAt(int index) => _mine.removeAt(index);
