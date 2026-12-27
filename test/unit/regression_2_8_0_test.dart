@@ -1,9 +1,9 @@
-/// Regression tests for the defects fixed in 2.7.1.
+/// Regression tests for the defects fixed in 2.8.0.
 ///
 /// Every test reproduces a failure found by the 2.7.0 audit through the
 /// public API; it fails on 2.7.0, in some cases only with `background: true`
 /// (test/background_suite_test.dart), and passes now.
-/// `engine_regression_2_7_1_test.dart` covers the storage engine.
+/// `engine_regression_2_8_0_test.dart` covers the storage engine.
 @TestOn('vm')
 library;
 

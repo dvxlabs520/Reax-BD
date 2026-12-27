@@ -47,7 +47,24 @@ a relative path points to a read-only folder, and `open` fails with a
 `StorageException`.
 
 Needs Dart 3.12 or later (Flutter 3.44 or later). Runs on Android, iOS,
-macOS, Windows, Linux and the Dart VM. It does not run on the web.
+macOS, Windows, Linux and the Dart VM. It does not run on the web yet.
+
+## New in 2.8.0
+
+A release about reliability: the whole package was reviewed, and what the
+review found is fixed. Updating is recommended for everyone, and neither the
+API nor the files on disk need any change from you.
+
+- Indexes always match the stored documents, and `whereIn` no longer misses a
+  document that changes during the query.
+- An app killed in the middle of a write, a `rekey` or a restore finds its data
+  complete when it opens again, in more cases than before.
+- Every release now has to pass [new checks](#tested-before-every-release)
+  against databases and results of the versions before it.
+
+**If you use indexes**, read the note at the top of the
+[changelog](CHANGELOG.md): some documents written by earlier versions may need
+their index to be rebuilt once.
 
 ## What you get
 
@@ -80,7 +97,7 @@ Both are pure Dart. This table compares documented features, with
 | Typed objects | `toJson`/`fromJson`, no code generation | `TypeAdapter`s, usually generated |
 | Reads | Cached, data on disk; or every value in memory with `keepInMemory: true` (2.5.0) | Normal boxes keep every value in memory |
 | Background isolate | Yes, `background: true` (2.6.0) | Yes (`IsolatedHive`) |
-| Web | No | Yes (IndexedDB) |
+| Web | Not yet | Yes (IndexedDB) |
 
 Speed, measured on the same machine with 100,000 documents (details and
 smaller sizes in [BENCHMARKS.md](BENCHMARKS.md#reaxdb-and-hive)):
@@ -334,6 +351,23 @@ values with `putBatch` is fast in every mode.
 - **Upgrading from 1.x?** Your data migrates, encrypted data too. See
   [MIGRATION.md](MIGRATION.md).
 
+## Tested before every release
+
+More than 1,100 tests run on Linux, macOS and Windows, with the current stable
+Flutter and the one before it. Three of the checks look for what an update
+could break in your app:
+
+- **Your database still opens.** Databases written by earlier versions, from
+  2.0.0 on, are opened, read and changed with the new code.
+- **Nothing you saved is lost.** Random work runs while the disk fails and the
+  process is killed, and every write that was confirmed as saved must still be
+  there.
+- **Your queries answer the same.** The new code and the published version do
+  the same random work, and their answers must be identical.
+
+They are in [`test/quality`](https://github.com/dvxlabs520/Reax-BD/tree/main/test/quality)
+and [`tool/quality`](https://github.com/dvxlabs520/Reax-BD/tree/main/tool/quality).
+
 ## Documentation
 
 - [ADVANCED.md](ADVANCED.md): durability, isolation levels, encryption
@@ -348,15 +382,6 @@ values with `putBatch` is fast in every mode.
 Issues and pull requests are welcome at
 <https://github.com/dvxlabs520/Reax-BD>. A bug fix should come with a test
 that fails before it and passes after.
-
-Before each release, besides the test suite:
-
-- Databases written by earlier versions since 2.0.0 are opened, read and
-  changed with the new code (`test/quality/compatibility_test.dart`).
-- Random work runs while the disk fails and the process is killed, and must
-  lose nothing that was confirmed (`test/quality/engine_model_test.dart`).
-- The new code and the published version do the same random work, and must give
-  the same answers without being slower (`tool/quality/compare.dart`).
 
 ## License
 

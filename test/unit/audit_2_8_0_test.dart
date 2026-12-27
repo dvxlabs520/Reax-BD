@@ -1,6 +1,6 @@
-/// Defects found by the independent reviews of 2.7.1 before its release.
+/// Defects found by the independent reviews of 2.8.0 before its release.
 ///
-/// Most of them worked in 2.7.0: these tests keep the fixes of 2.7.1 from
+/// Most of them worked in 2.7.0: these tests keep the fixes of 2.8.0 from
 /// costing anything that worked before.
 @TestOn('vm')
 library;
