@@ -47,11 +47,16 @@ final class IndexManager {
   /// [exclusive] serializes index definition changes and backfill chunks
   /// with the database's write pipeline; without it they run unguarded,
   /// which is only safe when nothing else writes concurrently.
+  ///
+  /// [decodeLiveDocument] is [decodeDocument] that returns null for a
+  /// document that has expired: it no longer holds its unique values.
   IndexManager({
     required this._storage,
     required this._decodeDocument,
+    DocumentDecoder? decodeLiveDocument,
     ExclusiveRunner? exclusive,
-  }) : _exclusive = exclusive ?? _unguarded;
+  }) : _decodeLiveDocument = decodeLiveDocument ?? _decodeDocument,
+       _exclusive = exclusive ?? _unguarded;
 
   static const int _backfillBatchSize = 500;
 
@@ -59,6 +64,7 @@ final class IndexManager {
 
   final StorageEngine _storage;
   final DocumentDecoder _decodeDocument;
+  final DocumentDecoder _decodeLiveDocument;
   final ExclusiveRunner _exclusive;
 
   /// Loaded definitions keyed by `collection NUL fieldSpec`.
@@ -95,8 +101,18 @@ final class IndexManager {
       final IndexDefinition definition = IndexDefinition(
         collection: collection,
         fields: fieldSpec.split(fieldSpecSeparator),
+        unique: _isUnique(pair.value),
       );
       _indexes[_key(collection, fieldSpec)] = definition;
+    }
+  }
+
+  static bool _isUnique(Uint8List metadata) {
+    try {
+      final Object? value = jsonDecode(decodeUtf8(metadata));
+      return value is Map<String, dynamic> && value['unique'] == true;
+    } on FormatException {
+      return false;
     }
   }
 
@@ -110,14 +126,20 @@ final class IndexManager {
   ///
   /// Throws [QueryException] when the index already exists or a name is
   /// invalid. Dotted paths address nested fields.
+  ///
+  /// A [unique] index throws [UniqueConstraintException] when two documents
+  /// already have the same values, unless [verify] is false.
   Future<void> createCompoundIndex(
     String collection,
-    List<String> fields,
-  ) async {
+    List<String> fields, {
+    bool unique = false,
+    bool verify = true,
+  }) async {
     validateCollectionName(collection);
     final IndexDefinition definition = IndexDefinition(
       collection: collection,
       fields: fields,
+      unique: unique,
     );
     final String mapKey = _key(collection, definition.fieldSpec);
 
@@ -142,12 +164,17 @@ final class IndexManager {
 
     try {
       await _deletePostings(definition, ensureNotDropped);
-      await _backfill(definition, ensureNotDropped);
+      await _backfill(definition, ensureNotDropped, verify: verify);
       await _exclusive(() async {
         ensureNotDropped();
         await _storage.put(
           IndexKeyCodec.metaKey(definition),
-          utf8.encode(jsonEncode({'fields': fields})),
+          utf8.encode(
+            jsonEncode(<String, Object?>{
+              'fields': fields,
+              if (unique) 'unique': true,
+            }),
+          ),
         );
         _building.remove(mapKey);
       });
@@ -236,6 +263,128 @@ final class IndexManager {
       )
       .toList();
 
+  /// Whether [checkUnique] has anything to check in [collection].
+  bool hasUniqueIndex(String collection) => _indexes.values.any(
+    (IndexDefinition d) => d.unique && d.collection == collection,
+  );
+
+  /// Throws [UniqueConstraintException] when writing [changes] would leave
+  /// two documents of [collection] with the same values in the fields of a
+  /// unique index.
+  ///
+  /// Called INSIDE the write pipeline, before anything is written, with every
+  /// document of the batch and what it becomes: null when it is deleted or
+  /// has already expired. The batch counts as a whole, so two documents can
+  /// swap their values.
+  ///
+  /// An index still being built is enforced too, against the documents it
+  /// has reached. Every document is checked when its posting is added, by a
+  /// write or by the backfill, so whichever of two equal ones comes second is
+  /// refused.
+  Future<void> checkUnique(
+    String collection,
+    Map<String, Map<String, dynamic>?> changes,
+  ) async {
+    for (final IndexDefinition definition in _indexes.values.toList()) {
+      if (definition.unique && definition.collection == collection) {
+        await _checkUnique(definition, changes);
+      }
+    }
+  }
+
+  Future<void> _checkUnique(
+    IndexDefinition definition,
+    Map<String, Map<String, dynamic>?> changes,
+  ) async {
+    // Integers beyond 2^53 can share an encoding without being equal, so
+    // every encoding keeps a list, and the values are compared as well.
+    final Map<ByteKey, List<(String, List<dynamic>)>> claims =
+        <ByteKey, List<(String, List<dynamic>)>>{};
+
+    void check(String id, List<dynamic> values, ByteKey key) {
+      for (final (String other, List<dynamic> taken)
+          in claims[key] ?? const <(String, List<dynamic>)>[]) {
+        bool same = true;
+        for (int i = 0; i < values.length && same; i++) {
+          same = valuesEqual(values[i], taken[i]);
+        }
+        if (same) {
+          throw UniqueConstraintException(
+            'Document "$other" cannot be stored: "$id" has the same values '
+            'in the unique index ${definition.name}',
+            collection: definition.collection,
+            fields: definition.fields,
+            id: other,
+            existingId: id,
+          );
+        }
+      }
+    }
+
+    for (final MapEntry<String, Map<String, dynamic>?> change
+        in changes.entries) {
+      final (ByteKey, List<dynamic>)? claim = _claim(definition, change.value);
+      if (claim == null) continue;
+      check(change.key, claim.$2, claim.$1);
+      (claims[claim.$1] ??= <(String, List<dynamic>)>[]).add((
+        change.key,
+        claim.$2,
+      ));
+    }
+    if (claims.isEmpty) return;
+
+    final Uint8List documentPrefix = utf8.encode('${definition.collection}:');
+    await for (final KeyValue pair in _storage.scanRanges(<KeyRange>[
+      for (final ByteKey key in claims.keys) _postingsOf(key.bytes),
+    ])) {
+      final String id = IndexKeyCodec.docIdFromEntryKey(definition, pair.key);
+      // Changed by this same batch: what it becomes was checked above.
+      if (changes.containsKey(id)) continue;
+      final Uint8List key =
+          (BytesBuilder(copy: false)
+                ..add(documentPrefix)
+                ..add(utf8.encode(id)))
+              .takeBytes();
+      final Uint8List? stored = await _storage.get(key);
+      final (ByteKey, List<dynamic>)? taken = stored == null
+          ? null
+          : _claim(definition, _decodeLiveDocument(key, stored));
+      if (taken != null) check(id, taken.$2, taken.$1);
+    }
+  }
+
+  /// The values [document] holds in the unique [definition] and their
+  /// encoding, or null when it holds none.
+  static (ByteKey, List<dynamic>)? _claim(
+    IndexDefinition definition,
+    Map<String, dynamic>? document,
+  ) {
+    if (document == null) return null;
+    final List<dynamic> values = <dynamic>[
+      for (final String field in definition.fields)
+        extractFieldValue(document, field),
+    ];
+    if (values.contains(null)) return null;
+    return (ByteKey(_encoded(definition, values)), values);
+  }
+
+  /// Head of the postings of [definition] whose first values are [values].
+  static Uint8List _encoded(IndexDefinition definition, List<dynamic> values) {
+    final BytesBuilder out = BytesBuilder(copy: false)
+      ..add(IndexKeyCodec.entryHead(definition));
+    for (final dynamic value in values) {
+      IndexValueCodec.writeValue(out, value);
+    }
+    return out.toBytes();
+  }
+
+  /// The postings of the documents whose values, one per field, are encoded
+  /// as [encoded]: the next byte is the document id tag.
+  static KeyRange _postingsOf(Uint8List encoded) => (
+    start: IndexKeyCodec.withSuffix(encoded, IndexValueCodec.docIdTag),
+    end: IndexKeyCodec.withSuffix(encoded, IndexValueCodec.docIdTag + 1),
+  );
+
   /// Builds the index mutations for one document write.
   ///
   /// Called INSIDE the write pipeline with the previous version of the
@@ -294,11 +443,13 @@ final class IndexManager {
   /// loaded documents, because an index may serve only a subset of them.
   Future<Set<String>?> candidateIds(
     String collection,
-    List<QueryCondition> conditions,
-  ) async {
+    List<QueryCondition> conditions, {
+    List<List<QueryFilter>> anyOf = const <List<QueryFilter>>[],
+  }) async {
     final Stream<List<String>>? chunks = candidateIdChunks(
       collection,
       conditions,
+      anyOf: anyOf,
     );
     if (chunks == null) return null;
     final Set<String> ids = <String>{};
@@ -314,17 +465,55 @@ final class IndexManager {
   /// because a stream event per id costs more than the lookup it feeds.
   /// Null when no index can serve any of [conditions].
   ///
+  /// Every list of [anyOf] is alternatives of which a document must match at
+  /// least one. They are used when no index serves [conditions] and one
+  /// serves each of the alternatives.
+  ///
   /// With [stopsEarly] a chunk also ends where the ids of one `whereIn` value
-  /// do, so a query that needs a few matches does not load the documents of
-  /// many values first.
+  /// or one alternative do, so a query that needs a few matches does not load
+  /// the documents of many values first.
   Stream<List<String>>? candidateIdChunks(
     String collection,
     List<QueryCondition> conditions, {
+    List<List<QueryFilter>> anyOf = const <List<QueryFilter>>[],
     int chunkSize = 256,
     bool stopsEarly = false,
   }) {
-    if (conditions.isEmpty) return null;
+    final List<_IndexPlan>? plans = _plans(collection, conditions, anyOf);
+    return plans == null ? null : _execute(plans, chunkSize, stopsEarly);
+  }
 
+  /// The index scans that between them reach every document that satisfies
+  /// [conditions] and [anyOf], or null when indexes cannot do it.
+  List<_IndexPlan>? _plans(
+    String collection,
+    List<QueryCondition> conditions,
+    List<List<QueryFilter>> anyOf,
+  ) {
+    final _IndexPlan? plan = _bestPlan(collection, conditions);
+    if (plan != null) return <_IndexPlan>[plan];
+    for (final List<QueryFilter> alternatives in anyOf) {
+      final List<_IndexPlan> all = <_IndexPlan>[];
+      bool served = true;
+      for (final QueryFilter filter in alternatives) {
+        final List<_IndexPlan>? plans = _plans(
+          collection,
+          filter.conditions,
+          filter.anyOf,
+        );
+        if (plans == null) {
+          served = false;
+          break;
+        }
+        all.addAll(plans);
+      }
+      if (served) return all;
+    }
+    return null;
+  }
+
+  _IndexPlan? _bestPlan(String collection, List<QueryCondition> conditions) {
+    if (conditions.isEmpty) return null;
     _IndexPlan? best;
     for (final IndexDefinition definition in _indexes.values) {
       if (definition.collection != collection) continue;
@@ -334,8 +523,7 @@ final class IndexManager {
         best = plan;
       }
     }
-    if (best == null) return null;
-    return _execute(best, chunkSize, stopsEarly);
+    return best;
   }
 
   /// Releases in-memory index state.
@@ -354,8 +542,9 @@ final class IndexManager {
   /// by the stale one the scan saw.
   Future<void> _backfill(
     IndexDefinition definition,
-    bool Function() proceed,
-  ) async {
+    bool Function() proceed, {
+    required bool verify,
+  }) async {
     final Uint8List start = utf8.encode('${definition.collection}:');
     final Uint8List? end = IndexKeyCodec.prefixUpperBound(start);
     List<Uint8List> keys = [];
@@ -363,6 +552,8 @@ final class IndexManager {
     Future<void> indexChunk(List<Uint8List> chunk) => _exclusive(() async {
       if (!proceed()) return;
       final List<WriteOp> batch = [];
+      final Map<String, Map<String, dynamic>?> changes =
+          <String, Map<String, dynamic>?>{};
       for (final Uint8List key in chunk) {
         final Uint8List? stored = await _storage.get(key);
         if (stored == null) continue;
@@ -371,6 +562,9 @@ final class IndexManager {
         final String docId = decodeUtf8(
           Uint8List.sublistView(key, start.length),
         );
+        if (definition.unique && verify) {
+          changes[docId] = _decodeLiveDocument(key, stored);
+        }
         batch.add(
           WriteOp.put(
             IndexKeyCodec.entryKey(definition, [
@@ -381,6 +575,7 @@ final class IndexManager {
           ),
         );
       }
+      if (changes.isNotEmpty) await _checkUnique(definition, changes);
       if (batch.isNotEmpty) await _storage.writeBatch(batch);
     });
 
@@ -496,62 +691,57 @@ final class IndexManager {
       ByteKey.compareBytes(key, range.end) < 0;
 
   Stream<List<String>> _execute(
-    _IndexPlan plan,
+    List<_IndexPlan> plans,
     int chunkSize,
     bool stopsEarly,
   ) async* {
-    final IndexDefinition definition = plan.definition;
-    final Uint8List head = IndexKeyCodec.entryHead(definition);
-
-    Uint8List base(List<dynamic> values) {
-      final BytesBuilder out = BytesBuilder(copy: false);
-      out.add(head);
-      for (final dynamic value in values) {
-        IndexValueCodec.writeValue(out, value);
+    final List<KeyRange> ranges = <KeyRange>[];
+    final List<IndexDefinition> definitions = <IndexDefinition>[];
+    for (final _IndexPlan plan in plans) {
+      for (final KeyRange range in _ranges(plan)) {
+        ranges.add(range);
+        definitions.add(plan.definition);
       }
-      return out.toBytes();
     }
 
+    // One snapshot for all the ranges: a document that moves from one to
+    // another meanwhile is found in the one it was in. The postings come in
+    // the order of the ranges, so the range of each one is known.
     final Set<String> seen = <String>{};
-
-    // [breaks] are the ends of the ranges [postings] goes through, in order.
-    Stream<List<String>> idsOf(
-      Stream<KeyValue> postings, {
-      List<KeyRange> breaks = const <KeyRange>[],
-    }) async* {
-      List<String> chunk = <String>[];
-      int range = 0;
-      await for (final KeyValue pair in postings) {
-        if (range < breaks.length && !_isIn(breaks[range], pair.key)) {
-          while (range < breaks.length && !_isIn(breaks[range], pair.key)) {
-            range++;
-          }
-          if (chunk.isNotEmpty) {
-            yield chunk;
-            chunk = <String>[];
-          }
+    List<String> chunk = <String>[];
+    int range = 0;
+    await for (final KeyValue pair in _storage.scanRanges(ranges)) {
+      if (!_isIn(ranges[range], pair.key)) {
+        while (!_isIn(ranges[range], pair.key)) {
+          range++;
         }
-        final String id = IndexKeyCodec.docIdFromEntryKey(definition, pair.key);
-        if (!seen.add(id)) continue;
-        chunk.add(id);
-        if (chunk.length >= chunkSize) {
+        if (stopsEarly && chunk.isNotEmpty) {
           yield chunk;
           chunk = <String>[];
         }
       }
-      if (chunk.isNotEmpty) yield chunk;
+      final String id = IndexKeyCodec.docIdFromEntryKey(
+        definitions[range],
+        pair.key,
+      );
+      if (!seen.add(id)) continue;
+      chunk.add(id);
+      if (chunk.length >= chunkSize) {
+        yield chunk;
+        chunk = <String>[];
+      }
     }
+    if (chunk.isNotEmpty) yield chunk;
+  }
+
+  /// The parts of the index that [plan] reads.
+  List<KeyRange> _ranges(_IndexPlan plan) {
+    final IndexDefinition definition = plan.definition;
 
     // All postings whose leading components equal [values] exactly.
     KeyRange equality(List<dynamic> values) {
-      final Uint8List b = base(values);
-      if (values.length == definition.fields.length) {
-        // Next byte is the doc id tag 0x01.
-        return (
-          start: IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag),
-          end: IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag + 1),
-        );
-      }
+      final Uint8List b = _encoded(definition, values);
+      if (values.length == definition.fields.length) return _postingsOf(b);
       // Next byte is a value tag; excludes 0xFF string continuations.
       return (
         start: IndexKeyCodec.withSuffix(b, IndexValueCodec.tagNull),
@@ -559,33 +749,26 @@ final class IndexManager {
       );
     }
 
-    if (plan.inValues != null) {
-      // One snapshot for all the values: a document that moves from one to
-      // another meanwhile is found under the one it had.
-      final List<KeyRange> ranges = <KeyRange>[
-        for (final dynamic value in plan.inValues!)
-          equality([...plan.eqValues, value]),
+    final List<dynamic>? inValues = plan.inValues;
+    if (inValues != null) {
+      return <KeyRange>[
+        for (final dynamic value in inValues)
+          equality(<dynamic>[...plan.eqValues, value]),
       ];
-      yield* idsOf(
-        _storage.scanRanges(ranges),
-        breaks: stopsEarly ? ranges : const <KeyRange>[],
-      );
-      return;
     }
 
     final _RangeBounds? range = plan.range;
-    if (range == null) {
-      final KeyRange all = equality(plan.eqValues);
-      yield* idsOf(_storage.scan(startKey: all.start, endKey: all.end));
-      return;
-    }
+    if (range == null) return <KeyRange>[equality(plan.eqValues)];
 
-    final Uint8List b = base(plan.eqValues);
+    final Uint8List b = _encoded(definition, plan.eqValues);
     Uint8List startKey;
     if (range.lower == _RangeBounds.unset) {
       startKey = b;
     } else {
-      final Uint8List withValue = base([...plan.eqValues, range.lower]);
+      final Uint8List withValue = _encoded(definition, <dynamic>[
+        ...plan.eqValues,
+        range.lower,
+      ]);
       // An inexact bound (an integer beyond 2^53) shares its encoding with
       // neighbours, so it is always scanned inclusively; the exact re-filter
       // of loaded documents applies the real bound.
@@ -596,11 +779,14 @@ final class IndexManager {
               IndexValueCodec.boundarySentinel,
             );
     }
-    Uint8List? endKey;
+    Uint8List endKey;
     if (range.upper == _RangeBounds.unset) {
       endKey = IndexKeyCodec.withSuffix(b, IndexValueCodec.boundarySentinel);
     } else {
-      final Uint8List withValue = base([...plan.eqValues, range.upper]);
+      final Uint8List withValue = _encoded(definition, <dynamic>[
+        ...plan.eqValues,
+        range.upper,
+      ]);
       endKey = range.upperInclusive || !isExactlyEncodable(range.upper)
           ? IndexKeyCodec.withSuffix(
               withValue,
@@ -608,7 +794,7 @@ final class IndexManager {
             )
           : withValue;
     }
-    yield* idsOf(_storage.scan(startKey: startKey, endKey: endKey));
+    return <KeyRange>[(start: startKey, end: endKey)];
   }
 }
 

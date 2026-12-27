@@ -85,6 +85,14 @@ void main() {
             if (random.nextBool()) query.limit(random.nextInt(5));
             if (random.nextBool()) query.offset(random.nextInt(4));
             if (random.nextInt(4) == 0) query.search('x1');
+            if (random.nextInt(3) == 0) {
+              final Object? one = value();
+              final Object? two = value();
+              query.whereAny(<void Function(QueryBuilder)>[
+                (QueryBuilder q) => q.whereEquals('a', one),
+                (QueryBuilder q) => q.whereGreaterThan('b', two),
+              ]);
+            }
             if (random.nextInt(4) == 0) query.join('other', 'a', 'a');
             return query;
           }
@@ -364,27 +372,38 @@ void main() {
 
   test('a document changed while it is being read is read again', () async {
     final ChangeStreamHub hub = ChangeStreamHub();
-    final _SlowStore store = _SlowStore();
+    final _SlowStore store = _SlowStore()..value = 0;
     final List<_Docs> seen = <_Docs>[];
     final StreamSubscription<_Docs> listener = QueryBuilder(
       collection: 'u',
       store: store,
       observe: hub.observe,
     ).whereEquals('a', 1).watch().listen(seen.add);
-    await Future<void>.delayed(Duration.zero);
-    // The run has read the document with a: 1. It is changed to one that
-    // does not match, and that no earlier results held.
-    store.value = 2;
-    hub.publish(
-      DatabaseChangeEvent(
-        type: ChangeType.put,
-        key: 'u:1',
-        value: const <String, dynamic>{'a': 2},
-        timestamp: DateTime.now(),
-      ),
-    );
-    store.gate.complete();
+    void write(int value) {
+      store.value = value;
+      hub.publish(
+        DatabaseChangeEvent(
+          type: ChangeType.put,
+          key: 'u:1',
+          value: <String, dynamic>{'a': value},
+          timestamp: DateTime.now(),
+        ),
+      );
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(seen, <_Docs>[<Map<String, dynamic>>[]]);
+
+    // The next run reads the document with a: 1. Before the run ends the
+    // document becomes one that does not match, as the last results it is
+    // compared with say it did not before either.
+    store.gate = Completer<void>();
+    write(1);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    write(2);
+    store.gate!.complete();
     await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(seen[1], hasLength(1));
     expect(seen.last, isEmpty);
     await listener.cancel();
     await hub.close();
@@ -436,7 +455,7 @@ class _NoStore implements DocumentStore {
 
 class _SlowStore extends _NoStore {
   int value = 1;
-  final Completer<void> gate = Completer<void>();
+  Completer<void>? gate;
 
   @override
   bool get sharesDocuments => false;
@@ -450,6 +469,6 @@ class _SlowStore extends _NoStore {
   @override
   Stream<DocumentRecord> scanDocuments(String collection) async* {
     yield DocumentRecord('1', <String, dynamic>{'a': value});
-    await gate.future;
+    await gate?.future;
   }
 }

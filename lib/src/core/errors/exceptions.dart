@@ -150,6 +150,33 @@ final class QueryException extends ReaxDbException {
   const QueryException(super.message, {super.cause});
 }
 
+/// Thrown when a write, or creating a unique index, would leave two
+/// documents with the same values in the fields of a unique index.
+///
+/// Nothing of the write, its batch or its transaction is stored.
+final class UniqueConstraintException extends QueryException {
+  /// Creates a unique constraint exception.
+  const UniqueConstraintException(
+    super.message, {
+    required this.collection,
+    required this.fields,
+    required this.id,
+    required this.existingId,
+  });
+
+  /// The collection of the index.
+  final String collection;
+
+  /// The fields of the index.
+  final List<String> fields;
+
+  /// The document that was refused.
+  final String id;
+
+  /// The document that already has the same values.
+  final String existingId;
+}
+
 /// Thrown when the file system fails an operation ReaxDB needs.
 ///
 /// Examples: the database directory cannot be created (on iOS and Android a
