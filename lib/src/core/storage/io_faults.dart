@@ -70,6 +70,16 @@ abstract final class IoFaults {
   /// another thread and waiting for the answer takes longer.
   static const int _smallWrite = 16 * 1024;
 
+  /// For how long, in microseconds, writes may go straight to the operating
+  /// system without the event loop running in between. A loop of awaited
+  /// writes would otherwise hold back timers and, in an app, every frame.
+  static const int _longestTurn = 2000;
+
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  /// When a write last let the event loop run.
+  static int _lastTurn = 0;
+
   /// Writes [bytes] to [raf], honoring the hook for [op].
   static Future<void> write(
     RandomAccessFile raf,
@@ -86,10 +96,12 @@ abstract final class IoFaults {
         throw _failure(op, path);
       }
     }
-    if (bytes.length <= _smallWrite) {
+    if (bytes.length <= _smallWrite &&
+        _clock.elapsedMicroseconds - _lastTurn < _longestTurn) {
       raf.writeFromSync(bytes);
     } else {
       await raf.writeFrom(bytes);
+      _lastTurn = _clock.elapsedMicroseconds;
     }
   }
 }

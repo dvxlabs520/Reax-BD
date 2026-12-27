@@ -315,8 +315,10 @@ stays decoded:
   the durability point, in the same pipeline step as the cache would be, so
   a read never sees a write that is not on disk. An indexed write also takes
   the previous document from memory instead of reading it from disk.
-- **Values are copies.** Everything a read returns is a deep copy, so
-  changing a map you read never changes the stored value. The value you pass
+- **Values are yours to change.** Changing a map or a list you read never
+  changes the stored value, nor what anyone else has read. The copy is made
+  when you first change something (2.8.1), so reading costs almost nothing,
+  whatever the size of the value. The value you pass
   to `put` is not kept either: memory holds the value decoded from what was
   written, with exactly the types a read from disk returns (`List<int>`
   reads back as `Uint8List`, maps as `Map<String, dynamic>`).
@@ -328,6 +330,20 @@ stays decoded:
 - **`getSync`** reads one value without a `Future`, for example in a
   Flutter `build` method. It throws `UnsupportedApiException` on a database
   opened without `keepInMemory`.
+- **`scanSync` and `scanPrefixSync`** (2.8.1) are `scan` and `scanPrefix`
+  without a stream, and the fastest way through many entries:
+
+  ```dart
+  var total = 0;
+  for (final entry in db.scanPrefixSync<Map<String, dynamic>>('order:')) {
+    total += entry.value['total'] as int;
+  }
+  ```
+
+  They read each entry when the loop gets to it, so stopping early costs
+  nothing. You may write inside the loop: entries it has not reached yet are
+  found as they are by then. Use `.toList()` for the entries of one moment.
+  A long loop keeps the isolate busy, as any other loop does.
 
 The costs:
 
@@ -338,9 +354,6 @@ The costs:
 - **Memory grows with the data**: roughly the size of the decoded values,
   plus a key and two references per entry. Measure your own data before
   using this on large databases on a phone.
-- **Queries copy their results.** Hive returns the objects it stores; this
-  mode returns copies, which costs time in proportion to the number of
-  results.
 
 Use it for data that fits comfortably in memory and is read far more often
 than it is written: settings, a user's documents, a catalogue. Keep the

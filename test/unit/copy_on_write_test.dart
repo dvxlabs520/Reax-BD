@@ -2,6 +2,7 @@
 /// never let a change through to the value they share.
 library;
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -162,7 +163,148 @@ List<Object?> containers(Object? value) => <Object?>[
     for (final Object? inner in value) ...containers(inner),
 ];
 
+/// Goes through [target] in a way, and changes it on the way at one point.
+/// Returns everything seen, and how it ended.
+List<Object?> loopAndChange(Object? target, int seed) {
+  final Random r = Random(seed);
+  final int way = r.nextInt(5);
+  final int when = r.nextInt(4);
+  final int change = r.nextInt(6);
+  final int again = r.nextInt(6);
+  final String key = 'k${r.nextInt(8)}';
+  final int index = r.nextInt(4);
+  final List<Object?> seen = <Object?>[];
+  int step = 0;
+  void doIt(int what) {
+    if (target is Map<String, dynamic>) {
+      switch (what) {
+        case 0:
+          target[key] = 'new';
+        case 1:
+          target.remove(key);
+        case 2:
+          target.clear();
+        case 3:
+          // What is there already, with another value.
+          for (final String key in target.keys.toList()) {
+            target[key] = 'changed';
+          }
+        case 4:
+          target
+            ..['extra'] = 1
+            ..remove('extra');
+      }
+    } else if (target is List<dynamic>) {
+      switch (what) {
+        case 0:
+          target.add('new');
+        case 1:
+          if (target.isNotEmpty) target.removeLast();
+        case 2:
+          target.clear();
+        case 3:
+          if (index < target.length) target[index] = 'changed';
+        case 4:
+          target
+            ..add(1)
+            ..removeLast();
+      }
+    }
+  }
+
+  void visit(Object? value) {
+    seen.add(value);
+    if (step == when) doIt(change);
+    if (step == when + 1) doIt(again);
+    step++;
+  }
+
+  try {
+    if (target is Map<String, dynamic>) {
+      switch (way) {
+        case 0:
+          target.keys.forEach(visit);
+        case 1:
+          target.values.forEach(visit);
+        case 2:
+          for (final MapEntry<String, dynamic> entry in target.entries) {
+            visit(entry.key);
+            seen.add(entry.value);
+          }
+        case 3:
+          target.forEach((String key, dynamic value) {
+            seen.add(value);
+            visit(key);
+          });
+        case 4:
+          for (final String key in target.keys) {
+            visit(target[key]);
+          }
+      }
+    } else if (target is List<dynamic>) {
+      switch (way) {
+        case 0:
+          target.forEach(visit);
+        case 1:
+          target.reversed.forEach(visit);
+        case 2:
+          target.addAll(target);
+        case 3:
+          target.insertAll(min(index, target.length), target);
+        case 4:
+          for (final Object? value in target) {
+            visit(value);
+          }
+      }
+    }
+  } on ConcurrentModificationError {
+    seen.add('ConcurrentModificationError');
+  } on RangeError {
+    seen.add('RangeError');
+  }
+  return seen;
+}
+
 void main() {
+  test('a loop that changes what it goes through ends the same way', () {
+    int errors = 0;
+    for (int seed = 0; seed < 20000; seed++) {
+      final Random random = Random(seed);
+      final Object stored = seed.isEven
+          ? randomMap(random)
+          : <dynamic>[
+              for (int i = random.nextInt(5); i > 0; i--) randomValue(random),
+            ];
+      final String before = jsonEncode(stored);
+      final Object? shared = shareValue(stored);
+      final Object? copy = deepCopy(stored);
+      final List<Object?> seen = loopAndChange(copy, seed);
+      expect(loopAndChange(shared, seed), seen, reason: 'seed $seed');
+      expect(shared, copy, reason: 'seed $seed');
+      expect(jsonEncode(stored), before, reason: 'seed $seed');
+      if (seen.contains('ConcurrentModificationError')) errors++;
+    }
+    expect(errors, greaterThan(1000));
+  });
+
+  test('a plain copy has the classes of the SDK all the way down', () {
+    final Object stored = <String, dynamic>{
+      'list': <dynamic>[
+        <String, dynamic>{'n': 1},
+      ],
+      'bytes': Uint8List.fromList(<int>[1]),
+    };
+    final Object plain = plainCopy(shareValue(stored))!;
+    expect(plain, stored);
+    expect(plain, isA<LinkedHashMap<String, dynamic>>());
+    final Object? list = (plain as Map<String, dynamic>)['list'];
+    expect(list.runtimeType, <dynamic>[].runtimeType);
+    expect(
+      (list! as List<dynamic>).single,
+      isA<LinkedHashMap<String, dynamic>>(),
+    );
+  });
+
   test('behaves like a deep copy, whatever is done to it', () {
     for (int seed = 0; seed < 1500; seed++) {
       final Random random = Random(seed);

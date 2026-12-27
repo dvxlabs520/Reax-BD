@@ -2,6 +2,7 @@
 /// and going through everything.
 library;
 
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
@@ -265,6 +266,38 @@ void main() {
       );
       await db.close();
       expect(db.scanSync<Object?>, throwsA(isA<DatabaseClosedException>()));
+    });
+
+    test(
+      'closing the database in the middle is an error, not the end',
+      () async {
+        final ReaxDB db = await open('scan_closed');
+        await db.putBatch(<String, Object?>{'a': 1, 'b': 2, 'c': 3});
+        final Iterable<ReaxEntry<int>> entries = db.scanSync<int>();
+        final Iterator<ReaxEntry<int>> loop = entries.iterator;
+        expect(loop.moveNext(), isTrue);
+        await db.close();
+        expect(loop.moveNext, throwsA(isA<DatabaseClosedException>()));
+        expect(entries.toList, throwsA(isA<DatabaseClosedException>()));
+      },
+    );
+
+    test('a value can be read as the class of map that it was', () async {
+      final ReaxDB db = await open('linked');
+      await db.put('m', <String, Object?>{'a': 1});
+      expect(await db.get<LinkedHashMap<String, dynamic>>('m'), <String, int>{
+        'a': 1,
+      });
+      expect(
+        () => db.getSync<Set<int>>('m'),
+        throwsA(
+          isA<SerializationException>().having(
+            (SerializationException e) => e.message,
+            'message',
+            isNot(contains('CopyOnWrite')),
+          ),
+        ),
+      );
     });
   });
 
