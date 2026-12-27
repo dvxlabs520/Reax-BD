@@ -95,6 +95,8 @@ Backups, logs and space:
 - Temporary copies left by an interrupted `rekey` or `importFrom` are deleted
   on open once they are a day old.
 - `FileLogOutput` writes every record, also after a `rekey`.
+- `close()` waits for the log records in progress, but gives up on a log output
+  that does not answer in five seconds. It waited forever before.
 - Error messages about conflicts and lock timeouts no longer contain the key.
 - When only the extra fsync of `put(sync: ...)` fails, reads, scans, indexes
   and events agree, and the error is a `StorageException`.

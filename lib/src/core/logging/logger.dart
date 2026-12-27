@@ -83,7 +83,7 @@ final class ReaxLogger {
 
   /// How long [close] waits for the writes in progress, and then for each
   /// output to close, before it goes on without them.
-  static const Duration _closeTimeout = Duration(seconds: 2);
+  static const Duration _closeTimeout = Duration(seconds: 5);
 
   /// Writes started and not finished; [close] waits for them.
   final Set<Future<void>> _writing = <Future<void>>{};
@@ -181,7 +181,7 @@ final class ReaxLogger {
   /// Closes this logger and every attached output.
   ///
   /// Idempotent. Subsequent log calls are dropped. An output that does not
-  /// answer is abandoned after two seconds: it must not keep a database from
+  /// answer is abandoned after five seconds: it must not keep a database from
   /// closing.
   Future<void> close() async {
     if (_closed) {

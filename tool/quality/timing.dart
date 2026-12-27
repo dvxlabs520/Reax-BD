@@ -239,12 +239,14 @@ class _Timing {
       }
     });
     final Uint8List megabyte = Uint8List(1 << 20);
-    await _time('put 40 x 1 MB, os', () async {
+    // With the flush, because the maintenance the puts start may end in
+    // either of them.
+    await _time('put 40 x 1 MB and flush, os', () async {
       for (int i = 0; i < 40; i++) {
         await db.put('blob$i', megabyte);
       }
+      await db.flush();
     });
-    await _time('flush, os', () => db.flush());
     await db.close();
     db = await _open('none');
     await _time('put 60 x 1 MB, none', () async {

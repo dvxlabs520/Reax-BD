@@ -80,7 +80,7 @@ void main() {
           int copies = 0;
           int operations = 0;
           IoFaults.hook = (IoOp op, String path, int length) {
-            if (++operations % 97 != 0 || copies == 4) return null;
+            if (++operations % 23 != 0 || copies == 4) return null;
             copyAsKilled(
               p.join(root.path, 'db'),
               p.join(root.path, 'copy${copies++}'),
