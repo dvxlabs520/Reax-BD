@@ -69,7 +69,7 @@ class _ChatBodyState extends State<_ChatBody> {
   void initState() {
     super.initState();
     _subscription = widget.db.watchPrefix('message:').listen(_onChange);
-    _loadTail();
+    untilClosed(_loadTail);
   }
 
   @override
@@ -117,21 +117,22 @@ class _ChatBodyState extends State<_ChatBody> {
     });
   }
 
-  Future<void> _send(String text) async {
+  Future<void> _send(String text) => untilClosed(() async {
     final String trimmed = text.trim();
     if (trimmed.isEmpty) return;
     _controller.clear();
     await _append(_sender, trimmed);
-    if (_sender != 'Ada') return;
+    if (!mounted || _sender != 'Ada') return;
     _replyTimer?.cancel();
     _replyTimer = Timer(const Duration(milliseconds: 900), () {
       if (!mounted) return;
-      _append('Support', _replies[trimmed.length % _replies.length]);
+      untilClosed(
+        () => _append('Support', _replies[trimmed.length % _replies.length]),
+      );
     });
-  }
+  });
 
   Future<void> _append(String sender, String text) async {
-    if (widget.db.isClosed) return;
     await widget.db.put(
       'message:${DateTime.now().microsecondsSinceEpoch}',
       <String, dynamic>{
@@ -172,7 +173,7 @@ class _ChatBodyState extends State<_ChatBody> {
                 ),
               ),
               IconButton(
-                onPressed: _messages.isEmpty ? null : _clear,
+                onPressed: _messages.isEmpty ? null : () => untilClosed(_clear),
                 icon: const Icon(Icons.delete_sweep_outlined),
                 tooltip: 'Delete the log',
               ),
@@ -180,49 +181,51 @@ class _ChatBodyState extends State<_ChatBody> {
           ),
         ),
         Expanded(
-          child: _messages.isEmpty
-              ? const Center(child: Text('No messages yet.'))
-              : ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _messages.length,
-                  itemBuilder: (BuildContext context, int index) {
-                    final Map<String, dynamic> message = _messages[index];
-                    final bool mine = message['sender'] == _sender;
-                    return Align(
-                      alignment: mine
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
+          child: ListRoom(
+            child: _messages.isEmpty
+                ? const Center(child: Text('No messages yet.'))
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _messages.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final Map<String, dynamic> message = _messages[index];
+                      final bool mine = message['sender'] == _sender;
+                      return Align(
+                        alignment: mine
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          constraints: BoxConstraints(
+                            maxWidth: MediaQuery.of(context).size.width * 0.72,
+                          ),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                message['sender'] as String? ?? '',
+                                style: theme.textTheme.labelSmall,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(message['text'] as String? ?? ''),
+                            ],
+                          ),
                         ),
-                        constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.72,
-                        ),
-                        decoration: BoxDecoration(
-                          color: mine
-                              ? theme.colorScheme.primaryContainer
-                              : theme.colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              message['sender'] as String? ?? '',
-                              style: theme.textTheme.labelSmall,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(message['text'] as String? ?? ''),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+          ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -237,6 +240,7 @@ class _ChatBodyState extends State<_ChatBody> {
               ),
               const SizedBox(width: 8),
               IconButton.filled(
+                tooltip: 'Send',
                 onPressed: () => _send(_controller.text),
                 icon: const Icon(Icons.send),
               ),

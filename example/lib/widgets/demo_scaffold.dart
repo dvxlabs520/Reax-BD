@@ -1,8 +1,55 @@
+import 'dart:math';
+
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
 import '../services/database_turn.dart';
 import 'code_block.dart';
+
+/// Tells the demo below it how to go back, where it is not a page of its own
+/// that the navigator can close.
+class DemoBack extends InheritedWidget {
+  /// Goes back with [onBack], if it is not null.
+  const DemoBack({super.key, required this.onBack, required super.child});
+
+  /// Closes the demo.
+  final VoidCallback? onBack;
+
+  @override
+  bool updateShouldNotify(DemoBack oldWidget) => onBack != oldWidget.onBack;
+}
+
+/// The bar at the top of a demo.
+class DemoAppBar extends StatelessWidget implements PreferredSizeWidget {
+  /// Creates the bar.
+  const DemoAppBar({
+    super.key,
+    required this.title,
+    this.actions = const <Widget>[],
+  });
+
+  /// Name of the demo.
+  final String title;
+
+  /// Buttons on the right.
+  final List<Widget> actions;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+
+  @override
+  Widget build(BuildContext context) {
+    final VoidCallback? back = context
+        .dependOnInheritedWidgetOfExactType<DemoBack>()
+        ?.onBack;
+    return AppBar(
+      leading: back == null ? null : BackButton(onPressed: back),
+      title: Text(title),
+      actions: actions,
+    );
+  }
+}
 
 /// The page layout shared by every demo: a title, a short explanation, the
 /// snippet the demo is built from, and the demo itself.
@@ -33,8 +80,8 @@ class DemoScaffold extends StatelessWidget {
   /// Extra app bar actions.
   final List<Widget> actions;
 
-  /// Whether the page scrolls as a whole. Demos whose body is itself a list
-  /// pass false and manage their own scrolling.
+  /// Whether the body is as tall as its content. Demos with a list that takes
+  /// the rest of the screen pass false, and put that list in a [ListRoom].
   final bool scrollable;
 
   /// The width from which the code fits next to the demo.
@@ -42,30 +89,43 @@ class DemoScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Widget text = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 640),
-      child: Text(description, style: Theme.of(context).textTheme.bodyLarge),
-    );
     return Scaffold(
-      appBar: AppBar(title: Text(title), actions: actions),
+      appBar: DemoAppBar(title: title, actions: actions),
       body: SafeArea(
         top: false,
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints size) {
-            if (size.maxWidth < _wide) {
-              return _demo(<Widget>[text, SnippetTile(code: snippet)]);
-            }
+            final bool wide = size.maxWidth >= _wide;
+            final double width = size.maxWidth * (wide ? 6 / 11 : 1) - 32;
+            // Padding and not a maximum width, which is left out when the
+            // height of the page is worked out.
+            final Widget text = Padding(
+              padding: EdgeInsets.only(right: max(0, width - 640)),
+              child: Text(
+                description,
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
+            );
+            // The demo stays in the same place of the tree at any width:
+            // resizing the window must not start it over.
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Expanded(flex: 6, child: _demo(<Widget>[text])),
                 Expanded(
-                  flex: 5,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(8, 8, 24, 24),
-                    child: CodeBlock(code: snippet),
-                  ),
+                  flex: 6,
+                  child: _demo(size.maxHeight, <Widget>[
+                    text,
+                    if (!wide) SnippetTile(code: snippet),
+                  ]),
                 ),
+                if (wide)
+                  Expanded(
+                    flex: 5,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(8, 8, 24, 24),
+                      child: CodeBlock(code: snippet),
+                    ),
+                  ),
               ],
             );
           },
@@ -75,7 +135,7 @@ class DemoScaffold extends StatelessWidget {
   }
 
   /// The demo itself, under [header].
-  Widget _demo(List<Widget> header) {
+  Widget _demo(double height, List<Widget> header) {
     final Widget top = Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: Column(
@@ -84,13 +144,22 @@ class DemoScaffold extends StatelessWidget {
       ),
     );
     if (!scrollable) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          top,
-          const SizedBox(height: 12),
-          Expanded(child: child),
-        ],
+      // As tall as the screen, or taller and scrolling when that is too
+      // little: a small phone, large text, or the keyboard open.
+      return SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: max(0, height)),
+          child: IntrinsicHeight(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                top,
+                const SizedBox(height: 12),
+                Expanded(child: child),
+              ],
+            ),
+          ),
+        ),
       );
     }
     return SingleChildScrollView(
@@ -106,6 +175,34 @@ class DemoScaffold extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The place of a list in a demo that is not [DemoScaffold.scrollable]: what
+/// the rest of the page leaves free, and never less than [least].
+class ListRoom extends SingleChildRenderObjectWidget {
+  /// Creates the room for the list [child].
+  const ListRoom({super.key, required Widget super.child});
+
+  /// The least height that is of use.
+  static const double least = 160;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderListRoom();
+}
+
+/// A list cannot say how tall it wants to be, so this answers for it.
+class _RenderListRoom extends RenderProxyBox {
+  @override
+  double computeMinIntrinsicWidth(double height) => 0;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) => 0;
+
+  @override
+  double computeMinIntrinsicHeight(double width) => ListRoom.least;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => ListRoom.least;
 }
 
 /// A [DemoScaffold] that opens a database before showing its body and closes
@@ -194,7 +291,7 @@ class _DatabaseDemoScaffoldState extends State<DatabaseDemoScaffold> {
     }
     if (db == null) {
       return Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: DemoAppBar(title: widget.title),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
@@ -283,12 +380,14 @@ class ErrorCard extends StatelessWidget {
                   color: theme.colorScheme.onErrorContainer,
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  error is ReaxDbException
-                      ? error.runtimeType.toString()
-                      : 'Error',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.colorScheme.onErrorContainer,
+                Expanded(
+                  child: Text(
+                    error is ReaxDbException
+                        ? error.runtimeType.toString()
+                        : 'Error',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: theme.colorScheme.onErrorContainer,
+                    ),
                   ),
                 ),
               ],

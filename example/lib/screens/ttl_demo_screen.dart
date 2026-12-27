@@ -16,10 +16,10 @@ class TtlDemoScreen extends StatelessWidget {
 
   static const String _snippet = '''
 await db.put('session:abc', token, ttl: const Duration(seconds: 20));
-await db.put('promo', banner, expiresAt: DateTime(2026, 1, 1));
+await db.put('promo', banner, expiresAt: DateTime(2030));
 
 // An expired entry reads as absent and iteration skips it.
-final token = await db.get<String>('session:abc');  // null once expired
+final session = await db.get<String>('session:abc');  // null once expired
 
 // Reclaim the space of everything already expired.
 final reclaimed = await db.purgeExpired();
@@ -61,8 +61,8 @@ class _TtlBodyState extends State<_TtlBody> {
   @override
   void initState() {
     super.initState();
-    _refresh();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+    _run(_refresh);
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _run(_refresh));
   }
 
   @override
@@ -72,8 +72,17 @@ class _TtlBodyState extends State<_TtlBody> {
     super.dispose();
   }
 
+  Future<void> _run(Future<void> Function() body) => untilClosed(() async {
+    try {
+      await body();
+    } on DatabaseClosedException {
+      rethrow;
+    } on ReaxDbException catch (error) {
+      _console.failure('${error.runtimeType}: ${error.message}');
+    }
+  });
+
   Future<void> _refresh() async {
-    if (widget.db.isClosed) return;
     final List<ReaxEntry<Map<String, dynamic>>> live = await widget.db
         .scanPrefix<Map<String, dynamic>>('session:')
         .toList();
@@ -130,25 +139,25 @@ class _TtlBodyState extends State<_TtlBody> {
             ActionButton(
               label: 'Session, 10s',
               icon: Icons.timer_outlined,
-              onPressed: () => _add(const Duration(seconds: 10)),
+              onPressed: () => _run(() => _add(const Duration(seconds: 10))),
             ),
             ActionButton(
               label: 'Session, 30s',
               icon: Icons.timer_outlined,
               tonal: true,
-              onPressed: () => _add(const Duration(seconds: 30)),
+              onPressed: () => _run(() => _add(const Duration(seconds: 30))),
             ),
             ActionButton(
               label: 'Read an expired key',
               icon: Icons.visibility_off_outlined,
               tonal: true,
-              onPressed: _readExpired,
+              onPressed: () => _run(_readExpired),
             ),
             ActionButton(
               label: 'purgeExpired',
               icon: Icons.cleaning_services_outlined,
               tonal: true,
-              onPressed: _purge,
+              onPressed: () => _run(_purge),
             ),
           ],
         ),

@@ -33,7 +33,7 @@ await db.transaction((tx) async {
   }
   await tx.put('account:checking', {...from, 'balance': from['balance'] - amount});
   await tx.put('account:savings', {...to!, 'balance': to['balance'] + amount});
-}, isolationLevel: IsolationLevel.serializable);
+}, isolationLevel: IsolationLevel.serializable, maxAttempts: 20);
 
 final swapped = await db.compareAndSwap<int>('counter', 1, 2);
 ''';
@@ -93,7 +93,7 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
     } on ReaxDbException catch (error) {
       _console.failure('${error.runtimeType}: ${error.message}');
     } finally {
-      await _refresh();
+      await untilClosed(_refresh);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -157,22 +157,27 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
     final int before = _checkingBalance + _savingsBalance;
     await Future.wait<void>(<Future<void>>[
       for (int i = 0; i < 10; i++)
-        widget.db.transaction((ReaxTransaction tx) async {
-          final Map<String, dynamic> from = (await tx.get<Map<String, dynamic>>(
-            _checking,
-          ))!;
-          final Map<String, dynamic> to = (await tx.get<Map<String, dynamic>>(
-            _savings,
-          ))!;
-          await tx.put(_checking, <String, dynamic>{
-            ...from,
-            'balance': (from['balance'] as int) - 10,
-          });
-          await tx.put(_savings, <String, dynamic>{
-            ...to,
-            'balance': (to['balance'] as int) + 10,
-          });
-        }, isolationLevel: IsolationLevel.serializable),
+        widget.db.transaction(
+          (ReaxTransaction tx) async {
+            final Map<String, dynamic> from = (await tx
+                .get<Map<String, dynamic>>(_checking))!;
+            final Map<String, dynamic> to = (await tx.get<Map<String, dynamic>>(
+              _savings,
+            ))!;
+            await tx.put(_checking, <String, dynamic>{
+              ...from,
+              'balance': (from['balance'] as int) - 10,
+            });
+            await tx.put(_savings, <String, dynamic>{
+              ...to,
+              'balance': (to['balance'] as int) + 10,
+            });
+          },
+          isolationLevel: IsolationLevel.serializable,
+          // All ten want the same two accounts, so most have to try again,
+          // some of them more often than the three times that are the default.
+          maxAttempts: 20,
+        ),
     ]);
     await _refresh();
     final int after = _checkingBalance + _savingsBalance;

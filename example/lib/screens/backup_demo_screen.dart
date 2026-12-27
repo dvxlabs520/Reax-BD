@@ -86,7 +86,9 @@ class _BackupBodyState extends State<_BackupBody> {
   }
 
   Future<void> _seed() => _run(() async {
-    await widget.db.createIndex('note', <String>['tag']);
+    if (!widget.db.hasIndex('note', 'tag')) {
+      await widget.db.createIndex('note', <String>['tag']);
+    }
     await widget.db.putBatch(<String, Object?>{
       for (int i = 0; i < 100; i++)
         'note:${i.toString().padLeft(3, '0')}': <String, dynamic>{
@@ -116,33 +118,35 @@ class _BackupBodyState extends State<_BackupBody> {
     );
 
     _console.section('importFromBytes');
-    final ReaxDB restored = await ReaxDB.importFromBytes(
-      _backup!,
-      path: await DatabaseService.pathFor(_restoredName),
-      encryption: EncryptionConfig.aes256(key: key),
-      overwrite: true,
-    );
-    try {
-      final DatabaseInfo info = await restored.info();
-      final Map<String, dynamic>? note = await restored
-          .get<Map<String, dynamic>>('note:042');
-      final List<Map<String, dynamic>> work = await restored.where(
-        'note',
-        'tag',
-        'work',
+    await DatabaseService.alone(_restoredName, () async {
+      final ReaxDB restored = await ReaxDB.importFromBytes(
+        _backup!,
+        path: await DatabaseService.pathFor(_restoredName),
+        encryption: EncryptionConfig.aes256(key: key),
+        overwrite: true,
       );
-      _console.success(
-        'Restored ${info.entryCount} entries with '
-        '${info.encryptionType} encryption.',
-      );
-      _console.info('note:042 -> ${note?['title']}');
-      _console.info(
-        '${work.length} notes tagged "work" — the index definition travelled '
-        'in the archive and was backfilled on import.',
-      );
-    } finally {
-      await restored.close();
-    }
+      try {
+        final DatabaseInfo info = await restored.info();
+        final Map<String, dynamic>? note = await restored
+            .get<Map<String, dynamic>>('note:042');
+        final List<Map<String, dynamic>> work = await restored.where(
+          'note',
+          'tag',
+          'work',
+        );
+        _console.success(
+          'Restored ${info.entryCount} entries with '
+          '${info.encryptionType} encryption.',
+        );
+        _console.info('note:042 -> ${note?['title']}');
+        _console.info(
+          '${work.length} notes tagged "work" — the index definition travelled '
+          'in the archive and was backfilled on import.',
+        );
+      } finally {
+        await restored.close();
+      }
+    });
   });
 
   Future<void> _restoreDamaged() => _run(() async {
@@ -151,19 +155,21 @@ class _BackupBodyState extends State<_BackupBody> {
     damaged[damaged.length ~/ 2] ^= 0x01;
 
     _console.section('importFromBytes with a damaged backup');
-    try {
-      final ReaxDB db = await ReaxDB.importFromBytes(
-        damaged,
-        path: await DatabaseService.pathFor('backup_damaged'),
-        overwrite: true,
-      );
-      await db.close();
-      _console.failure('The damaged archive was accepted, which is a bug.');
-    } on CorruptionException catch (error) {
-      _console.success('Rejected before writing anything: ${error.message}');
-    } finally {
-      await DatabaseService.delete('backup_damaged');
-    }
+    await DatabaseService.alone('backup_damaged', () async {
+      try {
+        final ReaxDB db = await ReaxDB.importFromBytes(
+          damaged,
+          path: await DatabaseService.pathFor('backup_damaged'),
+          overwrite: true,
+        );
+        await db.close();
+        _console.failure('The damaged archive was accepted, which is a bug.');
+      } on CorruptionException catch (error) {
+        _console.success('Rejected before writing anything: ${error.message}');
+      } finally {
+        await DatabaseService.delete('backup_damaged');
+      }
+    });
   });
 
   @override

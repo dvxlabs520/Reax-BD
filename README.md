@@ -182,7 +182,10 @@ A document is a map stored under `collection:id`.
 await db.put('users:1', {'name': 'Ada', 'city': 'London', 'age': 36});
 await db.put('users:2', {'name': 'Alan', 'city': 'London', 'age': 41});
 
-await db.createIndex('users', ['city']); // optional, makes the query fast
+// Optional, makes the query fast. An index is created once and stays.
+if (!db.hasIndex('users', 'city')) {
+  await db.createIndex('users', ['city']);
+}
 
 final londoners = await db.query('users')
     .whereEquals('city', 'London')
@@ -204,7 +207,9 @@ An index can also keep values unique (2.8.0). Saving a second user with the
 same email then throws `UniqueConstraintException`, and nothing is written:
 
 ```dart
-await db.createIndex('users', ['email'], unique: true);
+if (!db.hasIndex('users', 'email')) {
+  await db.createIndex('users', ['email'], unique: true);
+}
 ```
 
 ### Typed objects

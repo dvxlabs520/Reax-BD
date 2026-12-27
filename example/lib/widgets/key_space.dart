@@ -63,7 +63,19 @@ class _KeySpaceState extends State<KeySpace> {
           for (int i = 0; i < _visible; i++) _records[i].$1: _record(i),
         });
       }
+      // An earlier version of the example could leave more than it shows.
+      final List<ReaxEntry<Map<String, dynamic>>> rows =
+          db.scanSync<Map<String, dynamic>>().toList()
+            ..sort((a, b) => _turnOf(b).compareTo(_turnOf(a)));
+      if (rows.length > _visible) {
+        await db.deleteBatch(<String>[
+          for (final ReaxEntry<Map<String, dynamic>> row in rows.skip(_visible))
+            row.key,
+        ]);
+      }
       if (mounted) setState(_read);
+    } on DatabaseClosedException {
+      // The page was left before it was ready.
     } catch (error) {
       if (_db == null) turn.end();
       if (mounted) setState(() => _error = error);
@@ -75,34 +87,30 @@ class _KeySpaceState extends State<KeySpace> {
     'turn': turn,
   };
 
+  static int _turnOf(ReaxEntry<Map<String, dynamic>> row) =>
+      row.value['turn'] as int;
+
   /// Reads the records there are, already in order.
-  void _read() =>
-      _rows = _db!.scanSync<Map<String, dynamic>>(limit: _visible).toList();
+  void _read() => _rows = _db!.scanSync<Map<String, dynamic>>().toList();
 
   Future<void> _save() async {
     final ReaxDB db = _db!;
     setState(() => _saving = true);
     try {
-      final List<int> turns = <int>[
-        for (final ReaxEntry<Map<String, dynamic>> row in _rows)
-          row.value['turn'] as int,
-      ]..sort();
-      final int turn = turns.isEmpty ? 0 : turns.last + 1;
+      final List<ReaxEntry<Map<String, dynamic>>> oldestFirst =
+          <ReaxEntry<Map<String, dynamic>>>[..._rows]
+            ..sort((a, b) => _turnOf(a).compareTo(_turnOf(b)));
+      final int turn = oldestFirst.isEmpty ? 0 : _turnOf(oldestFirst.last) + 1;
       final String key = _records[turn % _records.length].$1;
       final Stopwatch watch = Stopwatch()..start();
-      await db.put(key, _record(turn));
+      // Saves it and lets go of the oldest one, both or none.
+      await db.transaction((ReaxTransaction tx) async {
+        await tx.put(key, _record(turn));
+        for (int i = 0; i <= _rows.length - _visible; i++) {
+          if (oldestFirst[i].key != key) await tx.delete(oldestFirst[i].key);
+        }
+      });
       watch.stop();
-      // Makes room by letting go of the oldest one.
-      if (_rows.length >= _visible) {
-        await db.delete(
-          _rows
-              .firstWhere(
-                (ReaxEntry<Map<String, dynamic>> row) =>
-                    row.value['turn'] == turns.first,
-              )
-              .key,
-        );
-      }
       if (!mounted) return;
       setState(() {
         _fresh = key;

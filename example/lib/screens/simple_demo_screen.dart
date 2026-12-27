@@ -57,9 +57,11 @@ db.watch('*').listen((event) => reload());
       final SimpleReaxDB db = await DatabaseService.openSimple('basics');
       if (!mounted) return turn.end(db.close());
       _turn = turn;
-      _subscription = db.watch().listen((DatabaseChangeEvent _) => _reload());
+      _subscription = db.watch().listen(
+        (DatabaseChangeEvent _) => untilClosed(_reload),
+      );
       setState(() => _db = db);
-      await _reload();
+      await untilClosed(_reload);
     } catch (error) {
       if (_turn == null) turn.end();
       if (mounted) setState(() => _error = error);
@@ -100,21 +102,24 @@ db.watch('*').listen((event) => reload());
     if (db == null || key.isEmpty) return;
     try {
       await db.put(key, _parseValue(_valueController.text));
+      if (!mounted) return;
       _keyController.clear();
       _valueController.clear();
+    } on DatabaseClosedException {
+      // The page was left.
     } on ReaxDbException catch (error) {
       _showError(error);
     }
   }
 
-  Future<void> _addSamples() async {
+  Future<void> _addSamples() => untilClosed(() async {
     await _db?.putAll(<String, Object?>{
       'user:1': <String, dynamic>{'name': 'Ada', 'age': 36},
       'user:2': <String, dynamic>{'name': 'Grace', 'age': 45},
       'settings': <String, dynamic>{'theme': 'dark', 'notifications': true},
       'counter': 42,
     });
-  }
+  });
 
   void _showError(ReaxDbException error) {
     if (!mounted) return;
@@ -145,7 +150,7 @@ db.watch('*').listen((event) => reload());
     }
     if (_db == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Key/value basics')),
+        appBar: const DemoAppBar(title: 'Key/value basics'),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
@@ -162,7 +167,7 @@ db.watch('*').listen((event) => reload());
           tooltip: 'Insert sample entries',
         ),
         IconButton(
-          onPressed: () => _db?.clear(),
+          onPressed: () => untilClosed(() async => _db?.clear()),
           icon: const Icon(Icons.delete_sweep_outlined),
           tooltip: 'Delete every entry',
         ),
@@ -209,31 +214,36 @@ db.watch('*').listen((event) => reload());
             ),
           ),
           Expanded(
-            child: _entries.isEmpty
-                ? const Center(child: Text('No entries yet. Add one above.'))
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    itemCount: _entries.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final MapEntry<String, Object?> entry = _entries[index];
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          title: Text(entry.key),
-                          subtitle: Text(
-                            entry.value is Map || entry.value is List
-                                ? jsonEncode(entry.value)
-                                : '${entry.value}',
-                            style: const TextStyle(fontFamily: monoFont),
+            child: ListRoom(
+              child: _entries.isEmpty
+                  ? const Center(child: Text('No entries yet. Add one above.'))
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      itemCount: _entries.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        final MapEntry<String, Object?> entry = _entries[index];
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            title: Text(entry.key),
+                            subtitle: Text(
+                              entry.value is Map || entry.value is List
+                                  ? jsonEncode(entry.value)
+                                  : '${entry.value}',
+                              style: const TextStyle(fontFamily: monoFont),
+                            ),
+                            trailing: IconButton(
+                              tooltip: 'Delete',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => untilClosed(
+                                () async => _db?.delete(entry.key),
+                              ),
+                            ),
                           ),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => _db?.delete(entry.key),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                        );
+                      },
+                    ),
+            ),
           ),
         ],
       ),

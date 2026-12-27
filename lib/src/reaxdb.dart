@@ -2103,8 +2103,13 @@ final class ReaxDB {
   /// where one of [fields] is null or missing is never refused, and one that
   /// has expired no longer counts.
   ///
+  /// An index stays in the database, so it is created only once: creating it
+  /// again throws a [QueryException].
+  ///
   /// ```dart
-  /// await db.createIndex('users', ['email'], unique: true);
+  /// if (!db.hasIndex('users', 'email')) {
+  ///   await db.createIndex('users', ['email'], unique: true);
+  /// }
   /// ```
   Future<void> createIndex(
     String collection,

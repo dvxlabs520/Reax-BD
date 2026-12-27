@@ -70,33 +70,35 @@ final db = await ReaxDB.open(
     });
     final String name = 'background_$background';
     try {
-      await DatabaseService.delete(name);
-      final ReaxDB db = await DatabaseService.open(
-        name,
-        background: background,
-        encryption: EncryptionConfig.aes256(
-          // A real app keeps its key in the Keychain or Keystore.
-          key: Uint8List.fromList(List<int>.generate(32, (int i) => i)),
-        ),
-      );
-      try {
-        await db.createIndex('order', <String>['customer']);
-        _worst = Duration.zero;
-        await db.putBatch(<String, Object?>{
-          for (int i = 0; i < widget.documents; i++)
-            'order:${i.toString().padLeft(6, '0')}': <String, Object?>{
-              'customer': 'customer ${i % 500}',
-              'total': i,
-            },
-        });
-        // The frame that was waiting, if any.
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        final Duration worst = _worst;
-        if (mounted) setState(() => _results[background] = worst);
-      } finally {
-        await db.close();
+      await DatabaseService.alone(name, () async {
         await DatabaseService.delete(name);
-      }
+        final ReaxDB db = await DatabaseService.open(
+          name,
+          background: background,
+          encryption: EncryptionConfig.aes256(
+            // A real app keeps its key in the Keychain or Keystore.
+            key: Uint8List.fromList(List<int>.generate(32, (int i) => i)),
+          ),
+        );
+        try {
+          await db.createIndex('order', <String>['customer']);
+          _worst = Duration.zero;
+          await db.putBatch(<String, Object?>{
+            for (int i = 0; i < widget.documents; i++)
+              'order:${i.toString().padLeft(6, '0')}': <String, Object?>{
+                'customer': 'customer ${i % 500}',
+                'total': i,
+              },
+          });
+          // The frame that was waiting, if any.
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          final Duration worst = _worst;
+          if (mounted) setState(() => _results[background] = worst);
+        } finally {
+          await db.close();
+          await DatabaseService.delete(name);
+        }
+      });
     } on ReaxDbException catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {

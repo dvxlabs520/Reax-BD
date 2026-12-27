@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/background_demo_screen.dart';
@@ -14,9 +16,15 @@ import 'screens/todo_demo_screen.dart';
 import 'screens/transactions_demo_screen.dart';
 import 'screens/ttl_demo_screen.dart';
 import 'theme.dart';
+import 'widgets/demo_scaffold.dart';
 import 'widgets/key_space.dart';
 
 void main() {
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(<String>[
+      'Roboto Mono',
+    ], await rootBundle.loadString('assets/fonts/LICENSE'));
+  });
   runApp(const ReaxDBExampleApp());
 }
 
@@ -193,7 +201,8 @@ final List<Demo> demos = <Demo>[
 /// The catalogue of demos.
 ///
 /// On a wide window the list stays on the left and the demo opens next to
-/// it. On a phone each demo is a page of its own.
+/// it. On a phone each demo is a page of its own. A demo stays open, as it
+/// is, when the window changes from one to the other.
 class HomeScreen extends StatefulWidget {
   /// Creates the catalogue screen.
   const HomeScreen({super.key});
@@ -209,46 +218,64 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The demo open next to the list, on a wide window.
   Demo? _selected;
 
+  /// Keeps the key space as it is when the window changes its layout.
+  final GlobalKey _keySpace = GlobalKey();
+
+  void _back() => setState(() => _selected = null);
+
   @override
-  Widget build(BuildContext context) =>
-      MediaQuery.sizeOf(context).width >= HomeScreen.wide
-      ? _wide(context)
-      : _narrow(context);
+  Widget build(BuildContext context) {
+    final bool wide = MediaQuery.sizeOf(context).width >= HomeScreen.wide;
+    final bool alone = !wide && _selected != null;
+    return PopScope(
+      canPop: !alone,
+      onPopInvokedWithResult: (bool popped, _) {
+        if (!popped) _back();
+      },
+      child: wide || alone ? _panes(context, list: wide) : _narrow(context),
+    );
+  }
 
   Widget _narrow(BuildContext context) => Scaffold(
     body: SafeArea(
       bottom: false,
-      child: ListView(
+      // Not a ListView, which would close the database of the key space as
+      // soon as it is out of sight.
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
-        children: <Widget>[
-          const _Title(),
-          const SizedBox(height: 24),
-          const KeySpace(),
-          const SizedBox(height: 16),
-          for (final DemoGroup group in DemoGroup.values) ...<Widget>[
-            _GroupTitle(group.title),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: <Widget>[
-                  for (final Demo demo in demos)
-                    if (demo.group == group)
-                      _DemoTile(
-                        demo: demo,
-                        onTap: () => Navigator.of(
-                          context,
-                        ).push(MaterialPageRoute<void>(builder: demo.builder)),
-                      ),
-                ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const _Title(),
+            const SizedBox(height: 24),
+            KeySpace(key: _keySpace),
+            const SizedBox(height: 16),
+            for (final DemoGroup group in DemoGroup.values) ...<Widget>[
+              _GroupTitle(group.title),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: <Widget>[
+                    for (final Demo demo in demos)
+                      if (demo.group == group)
+                        _DemoTile(
+                          demo: demo,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(builder: demo.builder),
+                          ),
+                        ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     ),
   );
 
-  Widget _wide(BuildContext context) {
+  /// The list, if there is room for it, and what is open next to it.
+  Widget _panes(BuildContext context, {required bool list}) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final Demo? selected = _selected;
     return Scaffold(
@@ -256,71 +283,80 @@ class _HomeScreenState extends State<HomeScreen> {
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SizedBox(
-            width: 280,
-            child: SafeArea(
-              right: false,
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(12, 20, 12, 24),
-                children: <Widget>[
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () => setState(() => _selected = null),
-                      child: const _Title(),
+          if (list)
+            SizedBox(
+              width: 280,
+              child: SafeArea(
+                right: false,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 20, 12, 24),
+                  children: <Widget>[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _back,
+                        child: const _Title(),
+                      ),
                     ),
-                  ),
-                  for (final DemoGroup group in DemoGroup.values) ...<Widget>[
-                    _GroupTitle(group.title),
-                    for (final Demo demo in demos)
-                      if (demo.group == group)
-                        Material(
-                          type: MaterialType.transparency,
-                          child: ListTile(
-                            dense: true,
-                            visualDensity: const VisualDensity(vertical: -2),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
+                    for (final DemoGroup group in DemoGroup.values) ...<Widget>[
+                      _GroupTitle(group.title),
+                      for (final Demo demo in demos)
+                        if (demo.group == group)
+                          Material(
+                            type: MaterialType.transparency,
+                            child: ListTile(
+                              dense: true,
+                              visualDensity: const VisualDensity(vertical: -2),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              horizontalTitleGap: 12,
+                              minLeadingWidth: 20,
+                              leading: Icon(demo.icon, size: 20),
+                              title: Text(
+                                demo.title,
+                                style: Theme.of(context).textTheme.bodyMedium,
+                              ),
+                              selected: demo == selected,
+                              selectedColor: scheme.onPrimaryContainer,
+                              selectedTileColor: scheme.primaryContainer,
+                              onTap: () => setState(() => _selected = demo),
                             ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                            ),
-                            horizontalTitleGap: 12,
-                            minLeadingWidth: 20,
-                            leading: Icon(demo.icon, size: 20),
-                            title: Text(
-                              demo.title,
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                            selected: demo == selected,
-                            selectedColor: scheme.onPrimaryContainer,
-                            selectedTileColor: scheme.primaryContainer,
-                            onTap: () => setState(() => _selected = demo),
                           ),
-                        ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
           Expanded(
+            // The same one with and without the list before it.
+            key: const ValueKey<String>('open'),
             child: ColoredBox(
               color: scheme.surface,
               // Messages of a demo stay on its side of the window.
               child: ScaffoldMessenger(
                 child: selected == null
-                    ? const Scaffold(
+                    ? Scaffold(
                         body: SingleChildScrollView(
-                          padding: EdgeInsets.fromLTRB(40, 56, 40, 40),
+                          padding: const EdgeInsets.fromLTRB(40, 56, 40, 40),
                           child: Align(
                             alignment: Alignment.topLeft,
-                            child: SizedBox(width: 640, child: KeySpace()),
+                            child: SizedBox(
+                              width: 640,
+                              child: KeySpace(key: _keySpace),
+                            ),
                           ),
                         ),
                       )
                     : KeyedSubtree(
                         key: ValueKey<String>(selected.title),
-                        child: Builder(builder: selected.builder),
+                        child: DemoBack(
+                          onBack: list ? null : _back,
+                          child: Builder(builder: selected.builder),
+                        ),
                       ),
               ),
             ),

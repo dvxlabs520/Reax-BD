@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
@@ -13,11 +14,13 @@ class LiveQueryDemoScreen extends StatelessWidget {
 
   static const String _snippet = '''
 // Never two contacts with the same email.
-await db.createIndex(
-  'contacts',
-  ['email'],
-  unique: true,
-);
+if (!db.hasIndex('contacts', 'email')) {
+  await db.createIndex(
+    'contacts',
+    ['email'],
+    unique: true,
+  );
+}
 
 // In Madrid, or a favorite.
 final contacts = db
@@ -45,10 +48,15 @@ StreamBuilder(stream: contacts, builder: ...);
           'live_query',
           keepInMemory: true,
         );
-        if (!db.listIndexes().any((IndexDefinition i) => i.unique)) {
-          await db.createIndex('contacts', <String>['email'], unique: true);
+        try {
+          if (!db.hasIndex('contacts', 'email')) {
+            await db.createIndex('contacts', <String>['email'], unique: true);
+          }
+          return db;
+        } catch (_) {
+          await db.close();
+          rethrow;
         }
-        return db;
       },
       scrollable: false,
       builder: (BuildContext context, ReaxDB db) => _ContactsBody(db: db),
@@ -113,10 +121,28 @@ class _ContactsBodyState extends State<_ContactsBody> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(text)));
 
+  /// Whether something is being saved: a second tap waits for the first.
+  bool _saving = false;
+
+  Future<void> _run(Future<void> Function() action) async {
+    setState(() => _saving = true);
+    await untilClosed(action);
+    if (mounted) setState(() => _saving = false);
+  }
+
   Future<void> _add() async {
-    final int count = await widget.db.query('contacts').count();
-    final (String name, String city) = _people[count % _people.length];
-    await _save(name, city, '${name.toLowerCase()}$count@example.com');
+    // One more than the highest number in use, so that it is a free one
+    // whichever contacts were deleted.
+    int number = 0;
+    for (final Map<String, dynamic> contact
+        in await widget.db.query('contacts').find()) {
+      final String? used = RegExp(r'\d+')
+          .firstMatch(contact['email'] as String)
+          ?.group(0);
+      if (used != null) number = max(number, int.parse(used) + 1);
+    }
+    final (String name, String city) = _people[number % _people.length];
+    await _save(name, city, '${name.toLowerCase()}$number@example.com');
   }
 
   /// Saves a contact with the email of one that is already there.
@@ -125,7 +151,10 @@ class _ContactsBodyState extends State<_ContactsBody> {
         .query('contacts')
         .orderBy('name')
         .findOne();
-    if (first == null) return _say('Add a contact first.');
+    if (first == null) {
+      if (mounted) _say('Add a contact first.');
+      return;
+    }
     await _save('Copy of ${first['name']}', 'Rome', first['email'] as String);
   }
 
@@ -144,9 +173,11 @@ class _ContactsBodyState extends State<_ContactsBody> {
     }
   }
 
-  Future<void> _toggle(Map<String, dynamic> contact) => widget.db.put(
-    'contacts:${contact['id']}',
-    <String, dynamic>{...contact, 'favorite': !(contact['favorite'] as bool)},
+  Future<void> _toggle(Map<String, dynamic> contact) => untilClosed(
+    () => widget.db.put('contacts:${contact['id']}', <String, dynamic>{
+      ...contact,
+      'favorite': !(contact['favorite'] as bool),
+    }),
   );
 
   @override
@@ -173,30 +204,32 @@ class _ContactsBodyState extends State<_ContactsBody> {
           ),
         ),
         Expanded(
-          child: StreamBuilder<List<Map<String, dynamic>>>(
-            stream: _contacts,
-            builder:
-                (
-                  BuildContext context,
-                  AsyncSnapshot<List<Map<String, dynamic>>> snapshot,
-                ) {
-                  if (snapshot.hasError) {
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: ErrorCard(error: snapshot.error!),
+          child: ListRoom(
+            child: StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _contacts,
+              builder:
+                  (
+                    BuildContext context,
+                    AsyncSnapshot<List<Map<String, dynamic>>> snapshot,
+                  ) {
+                    if (snapshot.hasError) {
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: ErrorCard(error: snapshot.error!),
+                      );
+                    }
+                    final List<Map<String, dynamic>>? contacts = snapshot.data;
+                    if (contacts == null) return const SizedBox.shrink();
+                    if (contacts.isEmpty) {
+                      return const Center(child: Text('No contacts here yet.'));
+                    }
+                    return ListView.builder(
+                      itemCount: contacts.length,
+                      itemBuilder: (BuildContext context, int index) =>
+                          _tile(contacts[index]),
                     );
-                  }
-                  final List<Map<String, dynamic>>? contacts = snapshot.data;
-                  if (contacts == null) return const SizedBox.shrink();
-                  if (contacts.isEmpty) {
-                    return const Center(child: Text('No contacts here yet.'));
-                  }
-                  return ListView.builder(
-                    itemCount: contacts.length,
-                    itemBuilder: (BuildContext context, int index) =>
-                        _tile(contacts[index]),
-                  );
-                },
+                  },
+            ),
           ),
         ),
         SafeArea(
@@ -208,12 +241,12 @@ class _ContactsBodyState extends State<_ContactsBody> {
               runSpacing: 8,
               children: <Widget>[
                 FilledButton.icon(
-                  onPressed: _add,
+                  onPressed: _saving ? null : () => _run(_add),
                   icon: const Icon(Icons.person_add_alt),
                   label: const Text('Add contact'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: _addDuplicate,
+                  onPressed: _saving ? null : () => _run(_addDuplicate),
                   icon: const Icon(Icons.copy_outlined),
                   label: const Text('Add with a taken email'),
                 ),
@@ -240,7 +273,8 @@ class _ContactsBodyState extends State<_ContactsBody> {
       trailing: IconButton(
         tooltip: 'Delete',
         icon: const Icon(Icons.delete_outline),
-        onPressed: () => widget.db.delete('contacts:${contact['id']}'),
+        onPressed: () =>
+            untilClosed(() => widget.db.delete('contacts:${contact['id']}')),
       ),
     );
   }

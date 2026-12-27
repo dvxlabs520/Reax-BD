@@ -61,8 +61,8 @@ class _TodoBodyState extends State<_TodoBody> {
     super.initState();
     _subscription = widget.db
         .watchPrefix('todo:')
-        .listen((DatabaseChangeEvent _) => _reload());
-    _reload();
+        .listen((DatabaseChangeEvent _) => untilClosed(_reload));
+    untilClosed(_reload);
   }
 
   @override
@@ -73,7 +73,6 @@ class _TodoBodyState extends State<_TodoBody> {
   }
 
   Future<void> _reload() async {
-    if (widget.db.isClosed) return;
     final List<ReaxEntry<Map<String, dynamic>>> todos = await widget.db
         .scanPrefix<Map<String, dynamic>>('todo:', reverse: true)
         .toList();
@@ -81,7 +80,7 @@ class _TodoBodyState extends State<_TodoBody> {
     setState(() => _todos = todos);
   }
 
-  Future<void> _add(String title) async {
+  Future<void> _add(String title) => untilClosed(() async {
     final String trimmed = title.trim();
     if (trimmed.isEmpty) return;
     _controller.clear();
@@ -93,13 +92,14 @@ class _TodoBodyState extends State<_TodoBody> {
         'createdAt': DateTime.now().toIso8601String(),
       },
     );
-  }
+  });
 
-  Future<void> _toggle(ReaxEntry<Map<String, dynamic>> todo) =>
-      widget.db.put(todo.key, <String, dynamic>{
-        ...todo.value,
-        'completed': !(todo.value['completed'] as bool? ?? false),
-      });
+  Future<void> _toggle(ReaxEntry<Map<String, dynamic>> todo) => untilClosed(
+    () => widget.db.put(todo.key, <String, dynamic>{
+      ...todo.value,
+      'completed': !(todo.value['completed'] as bool? ?? false),
+    }),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -148,10 +148,13 @@ class _TodoBodyState extends State<_TodoBody> {
               TextButton.icon(
                 onPressed: _todos.isEmpty
                     ? null
-                    : () => widget.db.deleteBatch(<String>[
-                        for (final ReaxEntry<Map<String, dynamic>> t in _todos)
-                          if (t.value['completed'] as bool? ?? false) t.key,
-                      ]),
+                    : () => untilClosed(
+                        () => widget.db.deleteBatch(<String>[
+                          for (final ReaxEntry<Map<String, dynamic>> t
+                              in _todos)
+                            if (t.value['completed'] as bool? ?? false) t.key,
+                        ]),
+                      ),
                 icon: const Icon(Icons.clear_all, size: 18),
                 label: const Text('Clear completed'),
               ),
@@ -159,45 +162,51 @@ class _TodoBodyState extends State<_TodoBody> {
           ),
         ),
         Expanded(
-          child: _todos.isEmpty
-              ? const Center(child: Text('Nothing to do yet.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  itemCount: _todos.length,
-                  itemBuilder: (BuildContext context, int index) {
-                    final ReaxEntry<Map<String, dynamic>> todo = _todos[index];
-                    final bool completed =
-                        todo.value['completed'] as bool? ?? false;
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: Checkbox(
-                          value: completed,
-                          onChanged: (_) => _toggle(todo),
-                        ),
-                        title: Text(
-                          todo.value['title'] as String? ?? '',
-                          style: TextStyle(
-                            decoration: completed
-                                ? TextDecoration.lineThrough
-                                : null,
+          child: ListRoom(
+            child: _todos.isEmpty
+                ? const Center(child: Text('Nothing to do yet.'))
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    itemCount: _todos.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final ReaxEntry<Map<String, dynamic>> todo =
+                          _todos[index];
+                      final bool completed =
+                          todo.value['completed'] as bool? ?? false;
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          leading: Checkbox(
+                            semanticLabel: 'Done',
+                            value: completed,
+                            onChanged: (_) => _toggle(todo),
+                          ),
+                          title: Text(
+                            todo.value['title'] as String? ?? '',
+                            style: TextStyle(
+                              decoration: completed
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                            ),
+                          ),
+                          subtitle: Text(
+                            todo.key,
+                            style: const TextStyle(
+                              fontFamily: monoFont,
+                              fontSize: 11,
+                            ),
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Delete',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () =>
+                                untilClosed(() => widget.db.delete(todo.key)),
                           ),
                         ),
-                        subtitle: Text(
-                          todo.key,
-                          style: const TextStyle(
-                            fontFamily: monoFont,
-                            fontSize: 11,
-                          ),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => widget.db.delete(todo.key),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+          ),
         ),
       ],
     );

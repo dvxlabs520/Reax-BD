@@ -22,6 +22,10 @@ class DatabaseTurn {
     return DatabaseTurn._(done);
   }
 
+  /// Completes when every page left so far has closed its database.
+  @visibleForTesting
+  static Future<void> idle() => Future.wait<void>(_last.values);
+
   /// Forgets every turn. A test starts without those of the one before it,
   /// whose databases are closed for it.
   @visibleForTesting

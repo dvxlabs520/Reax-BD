@@ -69,7 +69,9 @@ final employees = db.collection<Employee>(
   toJson: (e) => e.toJson(),
 );
 
-await employees.createIndex(['department', 'salary']);  // compound
+if (!db.hasIndex('employees', 'department')) {
+  await employees.createIndex(['department', 'salary']);  // compound
+}
 await employees.put(e.id, e);
 
 final paid = await employees.find((q) => q
@@ -141,17 +143,18 @@ class _CollectionBodyState extends State<_CollectionBody> {
   @override
   void initState() {
     super.initState();
-    _prepare();
+    untilClosed(_prepare);
   }
 
   Future<void> _prepare() async {
-    // Creating an index backfills it from the documents already stored, so it
-    // is safe to call on every open.
-    await _employees.createIndex(<String>['department', 'salary']);
-    _subscription = _employees.watch().listen(
-      (CollectionChange<Employee> _) => _reload(),
-    );
+    // Created once, from the documents there are. It stays in the database.
+    if (!widget.db.hasIndex('employees', 'department')) {
+      await _employees.createIndex(<String>['department', 'salary']);
+    }
     if (!mounted) return;
+    _subscription = _employees.watch().listen(
+      (CollectionChange<Employee> _) => untilClosed(_reload),
+    );
     setState(() => _ready = true);
     await _reload();
   }
@@ -214,7 +217,7 @@ class _CollectionBodyState extends State<_CollectionBody> {
                 selected: _department == null,
                 onSelected: (_) {
                   setState(() => _department = null);
-                  _reload();
+                  untilClosed(_reload);
                 },
               ),
               for (final String department in _departments)
@@ -223,7 +226,7 @@ class _CollectionBodyState extends State<_CollectionBody> {
                   selected: _department == department,
                   onSelected: (_) {
                     setState(() => _department = department);
-                    _reload();
+                    untilClosed(_reload);
                   },
                 ),
               FilterChip(
@@ -231,7 +234,7 @@ class _CollectionBodyState extends State<_CollectionBody> {
                 selected: _minimumSalary > 0,
                 onSelected: (bool selected) {
                   setState(() => _minimumSalary = selected ? 90000 : 0);
-                  _reload();
+                  untilClosed(_reload);
                 },
               ),
             ],
@@ -247,13 +250,13 @@ class _CollectionBodyState extends State<_CollectionBody> {
               ActionButton(
                 label: 'Hire someone',
                 icon: Icons.person_add_alt,
-                onPressed: _addRandom,
+                onPressed: () => untilClosed(_addRandom),
               ),
               ActionButton(
                 label: 'Clear',
                 icon: Icons.delete_outline,
                 tonal: true,
-                onPressed: _clear,
+                onPressed: () => untilClosed(_clear),
               ),
               Text(
                 '${_results.length} matches',
@@ -263,43 +266,48 @@ class _CollectionBodyState extends State<_CollectionBody> {
           ),
         ),
         Expanded(
-          child: _results.isEmpty
-              ? const Center(
-                  child: Text('No employees match. Hire someone first.'),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  itemCount: _results.length,
-                  itemBuilder: (BuildContext context, int index) {
-                    final Employee employee = _results[index];
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: CircleAvatar(
-                          child: Text(employee.name.characters.first),
+          child: ListRoom(
+            child: _results.isEmpty
+                ? const Center(
+                    child: Text('No employees match. Hire someone first.'),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    itemCount: _results.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final Employee employee = _results[index];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          leading: CircleAvatar(
+                            child: Text(employee.name.characters.first),
+                          ),
+                          title: Text(employee.name),
+                          subtitle: Text(
+                            '${employee.department}, hired '
+                            '${employee.hiredAt.toIso8601String().substring(0, 10)}',
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                '${(employee.salary / 1000).round()}k',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              IconButton(
+                                tooltip: 'Delete',
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: () => untilClosed(
+                                  () => _employees.delete(employee.id),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        title: Text(employee.name),
-                        subtitle: Text(
-                          '${employee.department}, hired '
-                          '${employee.hiredAt.toIso8601String().substring(0, 10)}',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Text(
-                              '${(employee.salary / 1000).round()}k',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _employees.delete(employee.id),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+          ),
         ),
       ],
     );

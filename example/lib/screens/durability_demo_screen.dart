@@ -51,31 +51,33 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
     super.dispose();
   }
 
-  Future<_Measurement> _measure(SyncMode mode, String survives) async {
+  Future<_Measurement> _measure(SyncMode mode, String survives) {
     final String name = 'durability_${mode.name}';
-    await DatabaseService.delete(name);
-    final ReaxDB db = await DatabaseService.open(name, syncMode: mode);
-    try {
-      final Map<String, dynamic> payload = <String, dynamic>{
-        'amount': 1999,
-        'currency': 'EUR',
-        'reference': 'a payment receipt of a realistic size',
-      };
-      final Stopwatch stopwatch = Stopwatch()..start();
-      for (int i = 0; i < _writes; i++) {
-        await db.put('payment:${i.toString().padLeft(4, '0')}', payload);
-      }
-      stopwatch.stop();
-      return _Measurement(
-        mode,
-        survives,
-        stopwatch.elapsedMicroseconds,
-        _writes,
-      );
-    } finally {
-      await db.close();
+    return DatabaseService.alone(name, () async {
       await DatabaseService.delete(name);
-    }
+      final ReaxDB db = await DatabaseService.open(name, syncMode: mode);
+      try {
+        final Map<String, dynamic> payload = <String, dynamic>{
+          'amount': 1999,
+          'currency': 'EUR',
+          'reference': 'a payment receipt of a realistic size',
+        };
+        final Stopwatch stopwatch = Stopwatch()..start();
+        for (int i = 0; i < _writes; i++) {
+          await db.put('payment:${i.toString().padLeft(4, '0')}', payload);
+        }
+        stopwatch.stop();
+        return _Measurement(
+          mode,
+          survives,
+          stopwatch.elapsedMicroseconds,
+          _writes,
+        );
+      } finally {
+        await db.close();
+        await DatabaseService.delete(name);
+      }
+    });
   }
 
   Future<void> _run() async {
@@ -118,31 +120,33 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
     setState(() => _busy = true);
     const String name = 'durability_override';
     try {
-      await DatabaseService.delete(name);
-      final ReaxDB db = await DatabaseService.open(
-        name,
-        syncMode: SyncMode.none,
-      );
-      try {
-        _console.section('Per-write override on a SyncMode.none database');
-        final Stopwatch fast = Stopwatch()..start();
-        await db.put('draft:1', 'saved as you type');
-        fast.stop();
-        final Stopwatch durable = Stopwatch()..start();
-        await db.put('payment:1', 'must not be lost', sync: SyncMode.full);
-        durable.stop();
-        _console.info(
-          'Default write: ${fast.elapsedMicroseconds} us. '
-          'With sync: SyncMode.full: ${durable.elapsedMicroseconds} us.',
-        );
-        _console.success(
-          'An override only ever strengthens durability; it cannot weaken the '
-          'database default.',
-        );
-      } finally {
-        await db.close();
+      await DatabaseService.alone(name, () async {
         await DatabaseService.delete(name);
-      }
+        final ReaxDB db = await DatabaseService.open(
+          name,
+          syncMode: SyncMode.none,
+        );
+        try {
+          _console.section('Per-write override on a SyncMode.none database');
+          final Stopwatch fast = Stopwatch()..start();
+          await db.put('draft:1', 'saved as you type');
+          fast.stop();
+          final Stopwatch durable = Stopwatch()..start();
+          await db.put('payment:1', 'must not be lost', sync: SyncMode.full);
+          durable.stop();
+          _console.info(
+            'Default write: ${fast.elapsedMicroseconds} us. '
+            'With sync: SyncMode.full: ${durable.elapsedMicroseconds} us.',
+          );
+          _console.success(
+            'An override only ever strengthens durability; it cannot weaken the '
+            'database default.',
+          );
+        } finally {
+          await db.close();
+          await DatabaseService.delete(name);
+        }
+      });
     } on ReaxDbException catch (error) {
       _console.failure('${error.runtimeType}: ${error.message}');
     } finally {
@@ -200,15 +204,16 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Row(
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: 12,
                       children: <Widget>[
                         Text(
                           'SyncMode.${measurement.mode.name}',
                           style: theme.textTheme.titleMedium,
                         ),
-                        const Spacer(),
                         Text(
                           '${measurement.writesPerSecond.toStringAsFixed(0)} writes/s',
                           style: theme.textTheme.titleMedium?.copyWith(
