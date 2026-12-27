@@ -10,6 +10,9 @@ echo "==> analyze + test"
 dart analyze
 dart test
 
+echo "==> same answers as the published version, and not slower"
+dart run tool/quality/compare.dart
+
 echo "==> dry-run"
 dart pub publish --dry-run
 
@@ -23,4 +26,6 @@ if ! git rev-parse "v${VERSION}" >/dev/null 2>&1; then
 fi
 git push origin "v${VERSION}"
 
+echo "Now keep a database of this version, to test that later ones open it:"
+echo "  dart run tool/quality/make_fixtures.dart ${VERSION}"
 echo "Done. Package: https://pub.dev/packages/reaxdb_dart/versions/${VERSION}"

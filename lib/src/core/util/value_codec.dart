@@ -231,21 +231,6 @@ abstract final class RecordEnvelope {
     return out;
   }
 
-  /// A copy of the envelope [bytes] that expires at [expiresAt].
-  static Uint8List withExpiry(Uint8List bytes, DateTime expiresAt) {
-    final int offset = _payloadOffset(bytes);
-    final Uint8List out = Uint8List(10 + bytes.length - offset);
-    out[0] = formatVersion;
-    out[1] = flagHasExpiry;
-    ByteData.sublistView(
-      out,
-      2,
-      10,
-    ).setInt64(0, expiresAt.millisecondsSinceEpoch, Endian.little);
-    out.setRange(10, out.length, bytes, offset);
-    return out;
-  }
-
   /// Decodes an envelope produced by [encode].
   ///
   /// Throws [SerializationException] on an unknown version or truncation.

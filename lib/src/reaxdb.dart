@@ -921,9 +921,7 @@ final class ReaxDB {
   }
 
   Future<T> _track<T>(Future<T> Function() body) {
-    // An error thrown before the first await (a value that cannot be stored)
-    // reaches the caller through the future, like every other one.
-    final Future<T> result = Future<T>.sync(body);
+    final Future<T> result = body();
     late final Future<void> guard;
     guard = result.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       _inFlight.remove(guard);
@@ -1021,6 +1019,30 @@ final class ReaxDB {
       _cache.remove(key);
     }
 
+    final StoredRecord? record = await _readStored(key, keyBytes, now);
+    return record == null ? null : _cast<T>(key, record.value);
+  }
+
+  /// [get] for the query layer, which also needs the expiry. Not for a
+  /// database that keeps every value in memory.
+  Future<StoredRecord?> _getRecord(String key) async {
+    _ensureOpen();
+    final DateTime now = DateTime.now();
+    final Uint8List? cached = _cache.get(key);
+    if (cached != null) {
+      final StoredRecord record = RecordEnvelope.decode(cached);
+      if (!record.isExpiredAt(now)) return record;
+      _cache.remove(key);
+    }
+    return _readStored(key, encodeKey(key), now);
+  }
+
+  /// Reads [key] from storage and fills the cache.
+  Future<StoredRecord?> _readStored(
+    String key,
+    Uint8List keyBytes,
+    DateTime now,
+  ) async {
     // A write that lands while this read is in flight marks the key dirty,
     // and a dirty read never fills the cache: otherwise an older value read
     // here could overwrite the newer one the write just cached.
@@ -1041,7 +1063,7 @@ final class ReaxDB {
       if (!_dirtyReads.contains(key)) {
         _cache.put(key, envelope, expiresAt: record.expiresAt);
       }
-      return _cast<T>(key, record.value);
+      return record;
     } finally {
       final int remaining = _pendingReads[key]! - 1;
       if (remaining == 0) {
@@ -1346,8 +1368,7 @@ final class ReaxDB {
         // The previous value, from memory when every value is kept there.
         final MemoryEntry? remembered = memory?[mutation.key];
         final Uint8List? stored =
-            memory == null &&
-                (indexed || mutation.onlyIfExpired || mutation.keepsExpiry)
+            memory == null && (indexed || mutation.onlyIfExpired)
             ? await _storage.get(keyBytes)
             : null;
 
@@ -1362,16 +1383,6 @@ final class ReaxDB {
                       now,
                     );
           if (!stillExpired) continue;
-        }
-
-        if (mutation.keepsExpiry) {
-          mutation.setExpiry(
-            memory != null
-                ? remembered?.expiresAt
-                : stored == null
-                ? null
-                : RecordEnvelope.peekExpiry(_toEnvelope(stored, keyBytes)),
-          );
         }
 
         if (indexed) {
@@ -1516,14 +1527,17 @@ final class ReaxDB {
     );
   }
 
-  /// [putBatch] for values that update existing entries: each entry keeps
-  /// the expiry it has when the batch is written.
-  Future<void> _updateBatch(Map<String, Object?> entries) {
+  /// [putBatch] for documents that each keep their own expiry.
+  Future<void> _putRecords(String collection, List<DocumentRecord> records) {
     _ensureOpen();
     return _track(
       () => _applyMutations(<_Mutation>[
-        for (final MapEntry<String, Object?> e in entries.entries)
-          _Mutation.update(e.key, e.value),
+        for (final DocumentRecord record in records)
+          _Mutation.put(
+            '$collection:${record.id}',
+            record.document,
+            record.expiresAt,
+          ),
       ]),
     );
   }
@@ -2340,7 +2354,8 @@ final class ReaxDB {
     } finally {
       _instances.remove(_path);
       await step(_lockFile.release);
-      await step(() => _logger.info('Database closed'));
+      // Not awaited: [ReaxLogger.close] waits for it, but not forever.
+      unawaited(_logger.info('Database closed'));
       if (_keepLogOutputs) _logger.clearOutputs();
       await step(_logger.close);
       _closed = true;
@@ -2416,41 +2431,39 @@ final class ReaxTransaction {
     Duration? ttl,
     DateTime? expiresAt,
   }) {
-    return Future<void>.sync(() {
-      ReaxDB._checkWritable(key);
-      final (_EngineClient, int)? remote = _remote;
-      if (remote != null) {
-        ReaxDB._checkKey(key);
-        return remote.$1.call(
-          _opTxPut,
-          remote.$2,
-          key,
-          value,
-          ReaxDB._resolveExpiry(ttl, expiresAt),
-        );
-      }
-      final Uint8List keyBytes = ReaxDB.encodeKey(key);
-      return _tx.put(
+    // Checked before returning, so that a put nobody awaits still makes the
+    // transaction fail instead of committing without it.
+    ReaxDB._checkWritable(key);
+    final (_EngineClient, int)? remote = _remote;
+    if (remote != null) {
+      ReaxDB._checkKey(key);
+      return remote.$1.call(
+        _opTxPut,
+        remote.$2,
         key,
-        _db._toStored(
-          RecordEnvelope.encode(
-            value,
-            expiresAt: ReaxDB._resolveExpiry(ttl, expiresAt),
-          ),
-          keyBytes,
-        ),
+        value,
+        ReaxDB._resolveExpiry(ttl, expiresAt),
       );
-    });
+    }
+    final Uint8List keyBytes = ReaxDB.encodeKey(key);
+    return _tx.put(
+      key,
+      _db._toStored(
+        RecordEnvelope.encode(
+          value,
+          expiresAt: ReaxDB._resolveExpiry(ttl, expiresAt),
+        ),
+        keyBytes,
+      ),
+    );
   }
 
   /// Buffers a deletion of [key] to apply at commit.
   Future<void> delete(String key) {
-    return Future<void>.sync(() {
-      ReaxDB.encodeKey(key);
-      final (_EngineClient, int)? remote = _remote;
-      if (remote != null) return remote.$1.call(_opTxDelete, remote.$2, key);
-      return _tx.delete(key);
-    });
+    ReaxDB.encodeKey(key);
+    final (_EngineClient, int)? remote = _remote;
+    if (remote != null) return remote.$1.call(_opTxDelete, remote.$2, key);
+    return _tx.delete(key);
   }
 }
 
@@ -2459,25 +2472,15 @@ final class _Mutation {
   _Mutation.put(this.key, Object? value, this.expiresAt)
     : envelope = RecordEnvelope.encode(value, expiresAt: expiresAt),
       isDelete = false,
-      onlyIfExpired = false,
-      keepsExpiry = false {
+      onlyIfExpired = false {
     ReaxDB._checkWritable(key);
   }
-
-  /// A put that keeps the expiry the entry has when the pipeline applies it.
-  _Mutation.update(this.key, Object? value)
-    : envelope = RecordEnvelope.encode(value),
-      expiresAt = null,
-      isDelete = false,
-      onlyIfExpired = false,
-      keepsExpiry = true;
 
   _Mutation.delete(this.key)
     : envelope = null,
       expiresAt = null,
       isDelete = true,
-      onlyIfExpired = false,
-      keepsExpiry = false;
+      onlyIfExpired = false;
 
   /// A delete that is skipped unless the stored entry is expired when the
   /// pipeline applies it (TTL reclamation).
@@ -2485,15 +2488,13 @@ final class _Mutation {
     : envelope = null,
       expiresAt = null,
       isDelete = true,
-      onlyIfExpired = true,
-      keepsExpiry = false;
+      onlyIfExpired = true;
 
   final String key;
-  Uint8List? envelope;
-  DateTime? expiresAt;
+  final Uint8List? envelope;
+  final DateTime? expiresAt;
   final bool isDelete;
   final bool onlyIfExpired;
-  final bool keepsExpiry;
 
   /// The value as a later read returns it, or null for a delete.
   ///
@@ -2509,12 +2510,6 @@ final class _Mutation {
   Map<String, dynamic>? get storedDocument {
     final Object? value = storedValue;
     return value is Map<String, dynamic> ? value : null;
-  }
-
-  void setExpiry(DateTime? expiry) {
-    if (expiry == null) return;
-    expiresAt = expiry;
-    envelope = RecordEnvelope.withExpiry(envelope!, expiry);
   }
 }
 
@@ -2714,7 +2709,14 @@ final class _FacadeDocumentStore implements DocumentStore {
     ) {
       final Object? value = entry.value;
       return value is! Map<String, dynamic> ||
-          visit(DocumentRecord.fromKey(key, prefix.length, value));
+          visit(
+            DocumentRecord.fromKey(
+              key,
+              prefix.length,
+              value,
+              expiresAt: entry.expiresAt,
+            ),
+          );
     });
     return true;
   }
@@ -2729,7 +2731,9 @@ final class _FacadeDocumentStore implements DocumentStore {
       final MemoryEntry? entry = memory['$collection:$id'];
       if (entry == null || entry.isExpiredAt(now)) continue;
       final Object? value = entry.value;
-      if (value is Map<String, dynamic>) out.add(DocumentRecord(id, value));
+      if (value is Map<String, dynamic>) {
+        out.add(DocumentRecord(id, value, expiresAt: entry.expiresAt));
+      }
     }
     return out;
   }
@@ -2749,7 +2753,11 @@ final class _FacadeDocumentStore implements DocumentStore {
     )) {
       final Object? value = entry.value;
       if (value is Map<String, dynamic>) {
-        yield DocumentRecord(entry.key.substring(collection.length + 1), value);
+        yield DocumentRecord(
+          entry.key.substring(collection.length + 1),
+          value,
+          expiresAt: entry.expiresAt,
+        );
       }
     }
   }
@@ -2776,8 +2784,11 @@ final class _FacadeDocumentStore implements DocumentStore {
     if (now != null) return now;
     final List<DocumentRecord> found = <DocumentRecord>[];
     for (final String id in ids) {
-      final Map<String, dynamic>? document = await getDocument(collection, id);
-      if (document != null) found.add(DocumentRecord(id, document));
+      final StoredRecord? record = await _db._getRecord('$collection:$id');
+      final Object? value = record?.value;
+      if (value is Map<String, dynamic>) {
+        found.add(DocumentRecord(id, value, expiresAt: record!.expiresAt));
+      }
     }
     return found;
   }
@@ -2796,14 +2807,10 @@ final class _FacadeDocumentStore implements DocumentStore {
   @override
   Future<void> putDocuments(
     String collection,
-    Map<String, Map<String, dynamic>> documents,
+    List<DocumentRecord> documents,
   ) => documents.isEmpty
       ? Future<void>.value()
-      : _db._updateBatch(<String, Object?>{
-          for (final MapEntry<String, Map<String, dynamic>> e
-              in documents.entries)
-            '$collection:${e.key}': e.value,
-        });
+      : _db._putRecords(collection, documents);
 
   @override
   Future<void> deleteDocuments(String collection, List<String> ids) =>

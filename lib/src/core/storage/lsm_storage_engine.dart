@@ -344,7 +344,10 @@ final class LsmStorageEngine implements StorageEngine {
   ///
   /// Order matters for durability: the SSTable and the manifest describing
   /// it are durable before the checkpoint that lets the WAL forget the same
-  /// entries, and memtables are flushed in the order they were sealed.
+  /// entries, and memtables are flushed in the order they were sealed. The
+  /// log itself must be complete on disk up to the table's entries before
+  /// the table is: recovery replays the log over the tables, so a log that
+  /// ended earlier would bring back older values.
   Future<void> _drain() async {
     final _SealedMemtable? owed = _pendingCheckpoint;
     if (owed != null) {
@@ -359,6 +362,7 @@ final class LsmStorageEngine implements StorageEngine {
               ? SSTableEntry.tombstone(e.key.bytes)
               : SSTableEntry(e.key.bytes, e.value.value!),
       ];
+      if (_wal.syncMode != SyncMode.full) await _wal.syncTo(SyncMode.full);
       await _lsm.addFlushedTable(entries);
       // Readers find these entries in L0 from here on.
       _sealed.removeAt(0);
@@ -459,7 +463,8 @@ final class LsmStorageEngine implements StorageEngine {
     // to holds nothing.
     final TableSnapshot tables = _lsm.snapshot();
     final List<MemTable> memtables = <MemTable>[
-      _memtable,
+      // Empty is all it will ever be for this snapshot.
+      if (!_memtable.isEmpty) _memtable,
       for (int i = _sealed.length - 1; i >= 0; i--) _sealed[i].table,
     ];
     final List<List<MemTableCursor>> cursors = <List<MemTableCursor>>[

@@ -325,10 +325,13 @@ class QueryBuilder {
       return await runner(_spec(), QueryTerminal.update, updates) as int;
     }
     final List<DocumentRecord> records = await _findRecords();
-    await _store.putDocuments(collection, <String, Map<String, dynamic>>{
+    await _store.putDocuments(collection, <DocumentRecord>[
       for (final DocumentRecord record in records)
-        record.id: <String, dynamic>{..._output(record.document), ...updates},
-    });
+        DocumentRecord(record.id, <String, dynamic>{
+          ..._output(record.document),
+          ...updates,
+        }, expiresAt: record.expiresAt),
+    ]);
     return records.length;
   }
 
@@ -400,12 +403,17 @@ class QueryBuilder {
   /// synchronously (a database that keeps every value in memory) is read
   /// without an await per document.
   Future<void> _forEachMatching(
-    bool Function(DocumentRecord record) visit,
-  ) async {
+    bool Function(DocumentRecord record) visit, {
+    bool stopsEarly = false,
+  }) async {
     final IndexManager? indexManager = _indexManager;
     final Stream<List<String>>? candidates =
         indexManager != null && _conditions.isNotEmpty
-        ? indexManager.candidateIdChunks(collection, _conditions)
+        ? indexManager.candidateIdChunks(
+            collection,
+            _conditions,
+            stopsEarly: stopsEarly,
+          )
         : null;
     if (candidates != null) {
       await for (final List<String> chunk in candidates) {
@@ -447,7 +455,7 @@ class QueryBuilder {
     await _forEachMatching((DocumentRecord record) {
       matched.add(record);
       return stopAt == null || matched.length < stopAt;
-    });
+    }, stopsEarly: stopAt != null);
 
     if (_orderByField != null) {
       _sortRecords(matched);

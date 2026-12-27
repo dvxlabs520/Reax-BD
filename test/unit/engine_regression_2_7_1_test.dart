@@ -297,15 +297,26 @@ void main() {
     final Uint8List bytes = first.readAsBytesSync();
     bytes[60] ^= 1;
     first.writeAsBytesSync(bytes);
-    int descriptors() => Directory('/dev/fd').listSync().length;
+    // Other suites open and close files of this process meanwhile, which can
+    // make the listing itself fail.
+    int descriptors() {
+      while (true) {
+        try {
+          return Directory('/dev/fd').listSync().length;
+        } on FileSystemException {
+          continue;
+        }
+      }
+    }
+
     final int before = descriptors();
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 200; i++) {
       await expectLater(
         LsmStorageEngine.open(directory: copy),
         throwsA(isA<CorruptionException>()),
       );
     }
-    expect(descriptors(), lessThan(before + 10));
+    expect(descriptors(), lessThan(before + 100));
   }, testOn: 'mac-os || linux');
 
   test('a lock file that cannot be opened stops the open', () async {
