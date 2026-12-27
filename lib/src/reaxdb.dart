@@ -22,6 +22,7 @@ import 'core/encryption/key_derivation.dart';
 import 'core/errors/exceptions.dart';
 import 'core/indexing/index_manager.dart';
 import 'core/indexing/secondary_index.dart';
+import 'core/logging/file_log_output.dart';
 import 'core/logging/log_level.dart';
 import 'core/logging/log_output.dart';
 import 'core/logging/logger.dart';
@@ -163,7 +164,11 @@ final class ReaxDB {
   final MemoryStore? _memory;
 
   /// Opens this database again with the same options and [encryption].
-  late final Future<ReaxDB> Function(EncryptionConfig encryption) _reopen;
+  late final Future<ReaxDB> Function(
+    EncryptionConfig encryption,
+    List<LogOutput> outputs,
+  )
+  _reopen;
 
   /// Receives the keys and plaintext envelopes (null for a delete) of every
   /// applied mutation, in commit order, when a background engine mirrors
@@ -507,25 +512,26 @@ final class ReaxDB {
           lockFile: lockFile,
           header: header,
           memory: keepInMemory ? MemoryStore() : null,
-          reopen: (EncryptionConfig newEncryption) => _openLocal(
-            path: path,
-            encryption: newEncryption,
-            // The values in use, which may come from the 1.x `config`.
-            syncMode: effectiveSyncMode,
-            memtableSizeBytes: effectiveMemtableSizeBytes,
-            cacheMaxEntries: effectiveCacheMaxEntries,
-            cacheMaxMemoryBytes: cacheMaxMemoryBytes,
-            cacheDefaultTtl: cacheDefaultTtl,
-            changeStreamBufferSize: changeStreamBufferSize,
-            keepInMemory: keepInMemory,
-            logLevel: logLevel,
-            logOutputs: logOutputs,
-            loggerName: loggerName,
-            defaultIsolationLevel: defaultIsolationLevel,
-            lockTimeout: lockTimeout,
-            schemaVersion: schemaVersion,
-            onUpgrade: onUpgrade,
-          ),
+          reopen: (EncryptionConfig newEncryption, List<LogOutput> outputs) =>
+              _openLocal(
+                path: path,
+                encryption: newEncryption,
+                // The values in use, which may come from the 1.x `config`.
+                syncMode: effectiveSyncMode,
+                memtableSizeBytes: effectiveMemtableSizeBytes,
+                cacheMaxEntries: effectiveCacheMaxEntries,
+                cacheMaxMemoryBytes: cacheMaxMemoryBytes,
+                cacheDefaultTtl: cacheDefaultTtl,
+                changeStreamBufferSize: changeStreamBufferSize,
+                keepInMemory: keepInMemory,
+                logLevel: logLevel,
+                logOutputs: outputs,
+                loggerName: loggerName,
+                defaultIsolationLevel: defaultIsolationLevel,
+                lockTimeout: lockTimeout,
+                schemaVersion: schemaVersion,
+                onUpgrade: onUpgrade,
+              ),
         );
 
         pipeline.attach(db);
@@ -1573,7 +1579,8 @@ final class ReaxDB {
     );
 
     List<MapEntry<String, Object?>> batch = <MapEntry<String, Object?>>[];
-    // Keys in [batch], so skipExisting also sees what is not written yet.
+    // Keys in [batch]. For skipExisting, a repeated key has to wait until
+    // the first one is known to be stored.
     final Set<String> batchKeys = <String>{};
 
     Future<void> flush() async {
@@ -1610,7 +1617,8 @@ final class ReaxDB {
     await for (final MapEntry<String, Object?> entry in entries) {
       if (skipExisting) {
         try {
-          if (batchKeys.contains(entry.key) || await exists(entry.key)) {
+          if (batchKeys.contains(entry.key)) await flush();
+          if (await exists(entry.key)) {
             skipped++;
             continue;
           }
@@ -1770,14 +1778,16 @@ final class ReaxDB {
         if (mirroredKeys != null) mirrored.add(null);
         _cache.remove(op.key);
         _memory?.remove(op.key);
-        events.add(
-          DatabaseChangeEvent(
-            type: ChangeType.delete,
-            key: op.key,
-            value: null,
-            timestamp: now,
-          ),
-        );
+        if (_hub.isWatched(op.key)) {
+          events.add(
+            DatabaseChangeEvent(
+              type: ChangeType.delete,
+              key: op.key,
+              value: null,
+              timestamp: now,
+            ),
+          );
+        }
         continue;
       }
       final Uint8List envelope = _toEnvelope(newBytes, encodeKey(op.key));
@@ -1791,6 +1801,7 @@ final class ReaxDB {
       } else {
         _cache.put(op.key, envelope, expiresAt: record.expiresAt);
       }
+      if (!_hub.isWatched(op.key)) continue;
       events.add(
         DatabaseChangeEvent(
           type: ChangeType.put,
@@ -2179,6 +2190,7 @@ final class ReaxDB {
         List<int>.generate(32, (int _) => random.nextInt(256)),
       ),
     );
+    final List<LogOutput> outputs = _logger.outputs;
     final String archive =
         '$_path.rekey-${DateTime.now().microsecondsSinceEpoch}.rxdb';
     try {
@@ -2190,15 +2202,20 @@ final class ReaxDB {
         () => _ioMutex.run(() => _exportArchive(this, archive, transport)),
       );
       await close();
-      final ReaxDB restored = await importFrom(
-        archivePath: archive,
-        path: _path,
-        encryption: newEncryption,
-        archiveEncryption: transport,
-        syncMode: _syncMode,
-        overwrite: true,
-      );
-      await restored.close();
+      final void Function() reopenLogs = await _releaseLogFiles(outputs);
+      try {
+        final ReaxDB restored = await importFrom(
+          archivePath: archive,
+          path: _path,
+          encryption: newEncryption,
+          archiveEncryption: transport,
+          syncMode: _syncMode,
+          overwrite: true,
+        );
+        await restored.close();
+      } finally {
+        reopenLogs();
+      }
     } catch (_) {
       await close();
       rethrow;
@@ -2206,7 +2223,23 @@ final class ReaxDB {
       final File file = File(archive);
       if (await file.exists()) await file.delete();
     }
-    return _reopen(newEncryption);
+    return _reopen(newEncryption, outputs);
+  }
+
+  /// Closes the log files that are inside the database directory, which is
+  /// about to be renamed, until the returned function is called.
+  Future<void Function()> _releaseLogFiles(List<LogOutput> outputs) async {
+    final List<void Function()> reopen = <void Function()>[
+      for (final LogOutput output in outputs)
+        if (output is FileLogOutput &&
+            p.isWithin(_path, _canonicalize(output.filePath)))
+          await releaseLogFile(output),
+    ];
+    return () {
+      for (final void Function() each in reopen) {
+        each();
+      }
+    };
   }
 
   /// Changes the passphrase of a database encrypted with

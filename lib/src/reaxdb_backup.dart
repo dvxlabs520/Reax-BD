@@ -275,7 +275,8 @@ Future<int> _exportArchive(
 }
 
 /// Verifies the trailing SHA-256 of the archive at [file] by streaming it.
-Future<void> _verifyArchiveDigest(File file, int length) async {
+Future<void> _verifyArchiveDigest(File file, int length, int version) async {
+  if (version == 1) return _verifyVersion1Digest(file, length);
   final _DigestSink digest = _DigestSink();
   final ByteConversionSink hash = sha256.startChunkedConversion(digest);
   final RandomAccessFile handle = await file.open();
@@ -292,19 +293,63 @@ Future<void> _verifyArchiveDigest(File file, int length) async {
       offset += chunk.length;
     }
     hash.close();
-    final Uint8List expected = await handle.read(32);
-    final List<int> actual = digest.value!.bytes;
-    for (int i = 0; i < 32; i++) {
-      if (i >= expected.length || actual[i] != expected[i]) {
-        throw CorruptionException(
-          'Archive checksum mismatch: the file is damaged or truncated',
-          path: file.path,
-          offset: bodyEnd,
-        );
-      }
-    }
+    await _checkTrailer(handle, bodyEnd, digest.value!, file.path);
   } finally {
     await handle.close();
+  }
+}
+
+/// ReaxDB 2.0 hashed only the metadata and the body, not the header or the
+/// lengths in front of them.
+Future<void> _verifyVersion1Digest(File file, int length) async {
+  final _DigestSink digest = _DigestSink();
+  final ByteConversionSink hash = sha256.startChunkedConversion(digest);
+  final RandomAccessFile handle = await file.open();
+  try {
+    final int bodyEnd = length - 32;
+    final _ArchiveReader reader = _ArchiveReader(handle, file.path, bodyEnd);
+    await reader.readBytes(6);
+    hash.add(await reader.readBytes(await reader.readVarint()));
+    int remaining = await reader.readVarint();
+    while (remaining > 0) {
+      final int size = remaining < _archiveChunkBytes
+          ? remaining
+          : _archiveChunkBytes;
+      hash.add(await reader.readBytes(size));
+      remaining -= size;
+    }
+    hash.close();
+    if (!reader.atEnd) {
+      throw CorruptionException(
+        'Archive trailer is malformed',
+        path: file.path,
+        offset: reader.position,
+      );
+    }
+    await _checkTrailer(handle, bodyEnd, digest.value!, file.path);
+  } finally {
+    await handle.close();
+  }
+}
+
+/// Throws unless the 32 bytes of [handle] at [offset] are [digest].
+Future<void> _checkTrailer(
+  RandomAccessFile handle,
+  int offset,
+  Digest digest,
+  String path,
+) async {
+  await handle.setPosition(offset);
+  final Uint8List expected = await handle.read(32);
+  final List<int> actual = digest.bytes;
+  for (int i = 0; i < 32; i++) {
+    if (i >= expected.length || actual[i] != expected[i]) {
+      throw CorruptionException(
+        'Archive checksum mismatch: the file is damaged or truncated',
+        path: path,
+        offset: offset,
+      );
+    }
   }
 }
 
@@ -367,8 +412,11 @@ const String _restoreCompleteMarker = 'RESTORE_COMPLETE';
 /// When [path] holds a database, original copies left behind by a finished
 /// swap are deleted, and so is what an interrupted restore or rekey left
 /// next to it, once old enough that no process can still be using it.
+///
+/// When [path] is a link, all of this happens where it points, as in
+/// [_importArchive].
 Future<void> _recoverInterruptedRestore(String path) async {
-  final String absolute = p.absolute(path);
+  final String absolute = p.absolute(await _followLink(path));
   final Directory parent = Directory(p.dirname(absolute));
   if (!await parent.exists()) return;
   final String base = p.basename(absolute);
@@ -422,8 +470,18 @@ Future<void> _recoverInterruptedRestore(String path) async {
   }
   final File marker = File(p.join(absolute, _restoreCompleteMarker));
   if (await marker.exists()) await marker.delete();
+  // The database is in place, so nothing below may keep it from opening:
+  // what cannot be deleted now is tried again by the next open.
+  Future<void> bestEffort(Future<void> Function() cleanup) async {
+    try {
+      await cleanup();
+    } on FileSystemException {
+      // See above.
+    }
+  }
+
   for (final Directory old in replaced) {
-    await _discardReplaced(old, absolute);
+    await bestEffort(() => _discardReplaced(old, absolute));
   }
   // A rekey archive is encrypted with a key that died with its process. A
   // staged restore is complete or not, but the database in place is newer
@@ -434,9 +492,24 @@ Future<void> _recoverInterruptedRestore(String path) async {
     ...staged,
   ]) {
     if (_isAbandoned(leftover.path)) {
-      await _retryWhileBusy(() => leftover.delete(recursive: true));
+      await bestEffort(
+        () => _retryWhileBusy(() => leftover.delete(recursive: true)),
+      );
     }
   }
+}
+
+/// Where [path] points when it is a link, even to something that does not
+/// exist (a restore through the link that a crash interrupted), else [path].
+Future<String> _followLink(String path) async {
+  // The bound is the usual one of operating systems, for a link to itself.
+  for (int i = 0; i < 40 && await FileSystemEntity.isLink(path); i++) {
+    final String parent = await Directory(
+      p.dirname(p.absolute(path)),
+    ).resolveSymbolicLinks();
+    path = p.normalize(p.join(parent, await Link(path).target()));
+  }
+  return path;
 }
 
 /// How old a temporary file of a restore or rekey must be before it counts
@@ -551,10 +624,8 @@ Future<ReaxDB> _importArchive({
   // A trailing separator would put the temporary siblings inside [path]. A
   // link is followed: renaming would replace the link itself and leave the
   // old database, perhaps the unencrypted one, where it points.
-  path = p.normalize(path);
-  if (await FileSystemEntity.isLink(path) && await Directory(path).exists()) {
-    path = await Directory(path).resolveSymbolicLinks();
-  }
+  final String requested = p.normalize(path);
+  path = await _followLink(requested);
   final File file = File(archivePath);
   if (!await file.exists()) {
     throw CorruptionException(
@@ -596,7 +667,7 @@ Future<ReaxDB> _importArchive({
   }
   // Nothing is written before the whole file checks out, or before the
   // target is known to be usable.
-  await _verifyArchiveDigest(file, length);
+  await _verifyArchiveDigest(file, length, version);
   await _checkRestoreTarget(path, overwrite);
 
   // Restore into a sibling staging directory and move it into place only
@@ -783,7 +854,7 @@ Future<ReaxDB> _importArchive({
     await handle.close();
   }
   return ReaxDB.open(
-    path: path,
+    path: requested,
     encryption: encryption,
     syncMode: syncMode,
     schemaVersion: schemaVersion,

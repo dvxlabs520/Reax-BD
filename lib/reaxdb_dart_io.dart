@@ -6,4 +6,4 @@
 /// main barrel's surface stays small.
 library;
 
-export 'src/core/logging/file_log_output.dart';
+export 'src/core/logging/file_log_output.dart' show FileLogOutput;

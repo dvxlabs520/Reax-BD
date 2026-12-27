@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'log_level.dart';
 import 'log_output.dart';
 
@@ -73,6 +75,16 @@ final class ReaxLogger {
   /// The attached outputs.
   List<LogOutput> get outputs => List<LogOutput>.unmodifiable(_outputs);
 
+  /// The zone the logger was created in. Outputs are normally created there
+  /// too, and an error never leaves the error zone it happens in: awaited
+  /// from another one (a `runZonedGuarded` around the app), a failed write
+  /// would not even complete.
+  final Zone _zone = Zone.current;
+
+  /// How long [close] waits for the writes in progress, and then for each
+  /// output to close, before it goes on without them.
+  static const Duration _closeTimeout = Duration(seconds: 2);
+
   /// Writes started and not finished; [close] waits for them.
   final Set<Future<void>> _writing = <Future<void>>{};
 
@@ -138,12 +150,14 @@ final class ReaxLogger {
       if (error != null) 'error': error.toString(),
       if (stackTrace != null) 'stackTrace': stackTrace.toString(),
     };
-    final Future<void> writing = _writeAll(
-      // A copy: outputs may be added, removed or closed during a write.
-      List<LogOutput>.of(_outputs),
-      level,
-      fullMessage,
-      fullMetadata.isEmpty ? null : fullMetadata,
+    final Future<void> writing = _zone.run(
+      () => _writeAll(
+        // A copy: outputs may be added, removed or closed during a write.
+        List<LogOutput>.of(_outputs),
+        level,
+        fullMessage,
+        fullMetadata.isEmpty ? null : fullMetadata,
+      ),
     );
     _writing.add(writing);
     await writing.whenComplete(() => _writing.remove(writing));
@@ -166,22 +180,33 @@ final class ReaxLogger {
 
   /// Closes this logger and every attached output.
   ///
-  /// Idempotent. Subsequent log calls are dropped.
+  /// Idempotent. Subsequent log calls are dropped. An output that does not
+  /// answer is abandoned after two seconds: it must not keep a database from
+  /// closing.
   Future<void> close() async {
     if (_closed) {
       return;
     }
     _closed = true;
+    if (_outputs.isEmpty) return;
     // Records logged before this call still reach the outputs.
-    await Future.wait<void>(_writing.toList());
+    await Future.wait<void>(
+      _writing.toList(),
+    ).timeout(_closeTimeout, onTimeout: () => const <void>[]);
     for (final LogOutput output in List<LogOutput>.of(_outputs)) {
-      try {
-        await output.close();
-      } catch (_) {
-        // Best effort: closing one output must not skip the others.
-      }
+      await _zone
+          .run(() => _closeOutput(output))
+          .timeout(_closeTimeout, onTimeout: () {});
     }
     _outputs.clear();
+  }
+
+  static Future<void> _closeOutput(LogOutput output) async {
+    try {
+      await output.close();
+    } catch (_) {
+      // Best effort: closing one output must not skip the others.
+    }
   }
 }
 

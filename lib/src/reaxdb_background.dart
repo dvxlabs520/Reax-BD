@@ -672,8 +672,14 @@ final class _BackgroundReaxDB extends ReaxDB {
   @override
   Future<ReaxDB> _rekey(EncryptionConfig newEncryption) async {
     final _EngineState state;
+    final List<LogOutput> outputs = _logger.outputs;
     try {
-      state = await _client.call(_opRekey, newEncryption) as _EngineState;
+      final void Function() reopenLogs = await _releaseLogFiles(outputs);
+      try {
+        state = await _client.call(_opRekey, newEncryption) as _EngineState;
+      } finally {
+        reopenLogs();
+      }
     } catch (_) {
       // The engine closed its database, as rekey does locally.
       await (_closeFuture ??= _closeRemote());
@@ -683,7 +689,7 @@ final class _BackgroundReaxDB extends ReaxDB {
     // over the same engine isolate.
     _logger.clearOutputs(); // the new instance goes on using them
     await _detach();
-    _client.logger = _client.newLogger();
+    _client.logger = _client.newLogger(outputs);
     final _BackgroundReaxDB next = _BackgroundReaxDB._(_client, state);
     ReaxDB._instances[_path] = next;
     return next;
@@ -859,10 +865,15 @@ final class _EngineClient {
     return _exited.future;
   }
 
-  ReaxLogger newLogger() => ReaxLogger(
-    level: options.logLevel,
-    outputs: logOutputs,
-    name: options.loggerName ?? p.basename(canonical),
+  /// The zone the database was opened in, where its outputs were created.
+  final Zone _zone = Zone.current;
+
+  ReaxLogger newLogger(List<LogOutput> outputs) => _zone.run(
+    () => ReaxLogger(
+      level: options.logLevel,
+      outputs: outputs,
+      name: options.loggerName ?? p.basename(canonical),
+    ),
   );
 
   static Future<_EngineClient> spawn(

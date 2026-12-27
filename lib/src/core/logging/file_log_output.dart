@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'log_level.dart';
@@ -21,12 +22,15 @@ class FileLogOutput extends LogOutput {
   /// The path of the log file.
   final String filePath;
 
-  final IOSink _sink;
+  IOSink _sink;
   bool _closed = false;
 
   /// The last write queued. A sink refuses a write while it is flushing, so
   /// overlapping records go one after another.
   Future<void> _tail = Future<void>.value();
+
+  /// Set while [releaseLogFile] has the file closed.
+  Completer<void>? _released;
 
   @override
   Future<void> write(
@@ -58,8 +62,35 @@ class FileLogOutput extends LogOutput {
       return;
     }
     _closed = true;
+    _released?.complete();
+    _released = null;
     await _tail;
     await _sink.flush();
     await _sink.close();
   }
+}
+
+/// Closes the file of [output] until the returned function is called, so its
+/// directory can be renamed (Windows refuses to rename a directory with an
+/// open file in it). Records written meanwhile are kept and written then.
+Future<void Function()> releaseLogFile(FileLogOutput output) async {
+  if (output._closed || output._released != null) return () {};
+  final Completer<void> released = output._released = Completer<void>();
+  final Future<void> closed = output._tail.then((_) async {
+    try {
+      await output._sink.close();
+    } catch (_) {
+      // A log file that failed before cannot fail what is about to happen.
+    }
+  });
+  output._tail = closed.then((_) => released.future).then((_) {
+    output._sink = File(output.filePath).openWrite(mode: FileMode.append);
+  });
+  await closed.timeout(const Duration(seconds: 2), onTimeout: () {});
+  return () {
+    if (identical(output._released, released)) {
+      output._released = null;
+      released.complete();
+    }
+  };
 }
