@@ -16,7 +16,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('reaxdb_example_test');
-    DatabaseService.documentsDirectory = () async => root;
+    DatabaseService.documentsPath = () async => root.path;
   });
 
   tearDown(() async {
@@ -123,10 +123,9 @@ void main() {
       'city:oslo',
     ]);
 
-    final List<ReaxEntry<Map<String, dynamic>>> newest =
-        await db
-            .scanPrefix<Map<String, dynamic>>('city:', reverse: true, limit: 1)
-            .toList();
+    final List<ReaxEntry<Map<String, dynamic>>> newest = await db
+        .scanPrefix<Map<String, dynamic>>('city:', reverse: true, limit: 1)
+        .toList();
     expect(newest.single.key, 'city:oslo');
   });
 
@@ -142,8 +141,9 @@ void main() {
     expect(await db.exists('session:gone'), isFalse);
     expect(await db.get<String>('session:live'), 'token');
 
-    final List<ReaxEntry<String>> live =
-        await db.scanPrefix<String>('session:').toList();
+    final List<ReaxEntry<String>> live = await db
+        .scanPrefix<String>('session:')
+        .toList();
     expect(live.single.key, 'session:live');
     expect(live.single.expiresAt, isNotNull);
 
@@ -161,10 +161,12 @@ void main() {
 
     Future<void> transfer(int amount) =>
         db.transaction((ReaxTransaction tx) async {
-          final Map<String, dynamic> from =
-              (await tx.get<Map<String, dynamic>>('account:checking'))!;
-          final Map<String, dynamic> to =
-              (await tx.get<Map<String, dynamic>>('account:savings'))!;
+          final Map<String, dynamic> from = (await tx.get<Map<String, dynamic>>(
+            'account:checking',
+          ))!;
+          final Map<String, dynamic> to = (await tx.get<Map<String, dynamic>>(
+            'account:savings',
+          ))!;
           if ((from['balance'] as int) < amount) {
             throw const InsufficientFundsForTest();
           }
@@ -208,7 +210,7 @@ void main() {
         'note:2': <String, dynamic>{'title': 'Second', 'tag': 'home'},
       });
 
-      final String archive = await DatabaseService.filePath('backup.rxdb');
+      final String archive = await DatabaseService.pathFor('backup.rxdb');
       expect(await source.exportTo(archive), 2);
       await source.close();
 
@@ -231,13 +233,13 @@ void main() {
   test('a damaged archive is rejected before anything is written', () async {
     final ReaxDB source = await DatabaseService.open('backup_source');
     await source.put('note:1', <String, dynamic>{'title': 'First'});
-    final String archive = await DatabaseService.filePath('backup.rxdb');
+    final String archive = await DatabaseService.pathFor('backup.rxdb');
     await source.exportTo(archive);
     await source.close();
 
     final Uint8List bytes = await File(archive).readAsBytes();
     bytes[bytes.length ~/ 2] ^= 0x01;
-    final String damaged = await DatabaseService.filePath('damaged.rxdb');
+    final String damaged = await DatabaseService.pathFor('damaged.rxdb');
     await File(damaged).writeAsBytes(bytes, flush: true);
 
     await expectLater(
@@ -263,8 +265,8 @@ void main() {
         calls++;
         expect(from, 1);
         expect(to, 2);
-        await for (final ReaxEntry<Map<String, dynamic>> entry in db
-            .scanPrefix<Map<String, dynamic>>('profile:')) {
+        await for (final ReaxEntry<Map<String, dynamic>> entry
+            in db.scanPrefix<Map<String, dynamic>>('profile:')) {
           await db.put(entry.key, <String, dynamic>{
             ...entry.value,
             'schema': to,

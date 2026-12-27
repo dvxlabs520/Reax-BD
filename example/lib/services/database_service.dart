@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
+
+import 'storage_root_io.dart'
+    if (dart.library.js_interop) 'storage_root_web.dart'
+    as storage;
 
 /// Resolves where the example keeps its databases and opens them.
 ///
@@ -21,20 +22,15 @@ class DatabaseService {
   ///
   /// Overridable so tests can point the example at a temporary directory
   /// instead of the platform's documents directory.
-  static Future<Directory> Function() documentsDirectory =
-      getApplicationDocumentsDirectory;
+  static Future<String> Function() documentsPath = storage.documentsPath;
 
-  /// Absolute path of the example root directory.
-  static Future<String> rootPath() async {
-    final Directory documents = await documentsDirectory();
-    final Directory root = Directory(p.join(documents.path, rootDirectoryName));
-    await root.create(recursive: true);
-    return root.path;
-  }
+  /// Path of the example root: a directory, or a plain name on the web.
+  static Future<String> rootPath() async =>
+      storage.createRoot(await documentsPath(), rootDirectoryName);
 
-  /// Absolute path of the database directory named [name].
+  /// Path of the database named [name].
   static Future<String> pathFor(String name) async =>
-      p.join(await rootPath(), name);
+      '${await rootPath()}/$name';
 
   /// Opens the database named [name] with the full [ReaxDB] API.
   ///
@@ -48,12 +44,16 @@ class DatabaseService {
     String name, {
     EncryptionConfig encryption = const EncryptionConfig.none(),
     SyncMode syncMode = SyncMode.full,
+    bool keepInMemory = false,
+    bool background = false,
     int schemaVersion = 1,
     FutureOr<void> Function(int from, int to, ReaxDB db)? onUpgrade,
   }) async => ReaxDB.open(
     path: await pathFor(name),
     encryption: encryption,
     syncMode: syncMode,
+    keepInMemory: keepInMemory,
+    background: background,
     schemaVersion: schemaVersion,
     onUpgrade: onUpgrade,
     loggerName: name,
@@ -61,7 +61,7 @@ class DatabaseService {
 
   /// Opens the database named [name] with the small key/value API.
   ///
-  /// ReaxDB 2.0 never derives a key from the database name: pass a real
+  /// ReaxDB never derives a key from the database name: pass a real
   /// [EncryptionConfig] when the values need to be encrypted.
   static Future<SimpleReaxDB> openSimple(
     String name, {
@@ -69,18 +69,11 @@ class DatabaseService {
   }) async =>
       ReaxDB.simple(name, path: await pathFor(name), encryption: encryption);
 
-  /// Deletes the database directory named [name].
+  /// Deletes the database named [name], if there is one.
   ///
   /// The database must be closed first; a scratch database used by a demo is
   /// removed this way so the demo starts from a known state.
   static Future<void> delete(String name) async {
-    final Directory directory = Directory(await pathFor(name));
-    if (await directory.exists()) {
-      await directory.delete(recursive: true);
-    }
+    await ReaxDB.deleteDatabase(await pathFor(name));
   }
-
-  /// Absolute path of a file inside the example root, used for backups.
-  static Future<String> filePath(String relative) async =>
-      p.join(await rootPath(), relative);
 }

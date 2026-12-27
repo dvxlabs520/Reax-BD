@@ -115,6 +115,9 @@ jobs:
           - target: android
             os: ubuntu-latest
             build: flutter build apk --debug
+          - target: web
+            os: ubuntu-latest
+            build: flutter build web
           - target: ios
             os: macos-latest
             build: flutter build ios --simulator --debug
