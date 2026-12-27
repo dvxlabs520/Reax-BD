@@ -10,3 +10,9 @@ tags:
   background:
     # The facade tests again, with every database opened in a background
     # isolate (test/background_suite_test.dart).
+
+on_platform:
+  browser:
+    # Every file runs in the same browser at the same time, so a test waits
+    # for the others: one that takes a second by itself can take 20 there.
+    timeout: 4x
