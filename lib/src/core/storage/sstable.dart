@@ -244,6 +244,10 @@ final class SSTable {
   /// Upper bound on bytes read per I/O by [range].
   static const int scanChunkBytes = 64 * 1024;
 
+  /// [getMany] reads up to this many bytes it does not need rather than
+  /// making another read.
+  static const int _readGapBytes = 4 * 1024;
+
   static const int _footerSize = 20;
   static const int _flagTombstone = 1;
   static const int _readHandles = 4;
@@ -663,13 +667,14 @@ final class SSTable {
   }
 
   /// Streams entries with `startKey <= key < endKey` in key order
-  /// ([reverse] flips direction). Null bounds are unbounded.
+  /// ([reverse] flips direction), in lists that are never empty. Null bounds
+  /// are unbounded.
   ///
-  /// Reads are lazy and chunked (whole index blocks, at most about
-  /// [scanChunkBytes] per read), so cancelling the subscription stops all
+  /// Reads are lazy (whole index blocks, at most about [scanChunkBytes] per
+  /// read, each giving one list), so cancelling the subscription stops all
   /// further I/O. [limitHint], the number of entries the caller expects to
   /// consume, only sizes the first read.
-  Stream<SSTableEntry> range({
+  Stream<List<SSTableEntry>> rangeChunks({
     Uint8List? startKey,
     Uint8List? endKey,
     bool reverse = false,
@@ -679,56 +684,132 @@ final class SSTable {
     // Blocks [lo, hi) may hold keys in the range.
     final lo = startKey == null ? 0 : _blockContaining(startKey);
     final hi = endKey == null ? _blockCount : _blockLowerBound(endKey);
-    if (lo >= hi) return;
     var chunk = _initialChunkBytes(limitHint);
-    if (!reverse) {
-      var b = lo;
-      while (b < hi) {
-        var e = b + 1;
-        while (e < hi && _blockStart(e + 1) - _blockStart(b) <= chunk) {
-          e++;
+    // Blocks not read yet.
+    var b = lo;
+    var e = hi;
+    while (b < e) {
+      int from;
+      int to;
+      if (reverse) {
+        to = e;
+        from = e - 1;
+        while (from > b && _blockStart(to) - _blockStart(from - 1) <= chunk) {
+          from--;
         }
-        final entries = await _readBlocks(b, e);
-        for (final entry in entries) {
-          if (startKey != null &&
-              ByteKey.compareBytes(entry.key, startKey) < 0) {
-            continue;
-          }
-          if (endKey != null && ByteKey.compareBytes(entry.key, endKey) >= 0) {
-            return;
-          }
-          yield entry;
+        e = from;
+      } else {
+        from = b;
+        to = b + 1;
+        while (to < e && _blockStart(to + 1) - _blockStart(from) <= chunk) {
+          to++;
         }
-        b = e;
-        chunk = scanChunkBytes;
+        b = to;
       }
-    } else {
-      var e = hi;
-      while (e > lo) {
-        var b = e - 1;
-        while (b > lo && _blockStart(e) - _blockStart(b - 1) <= chunk) {
-          b--;
+      chunk = scanChunkBytes;
+      var entries = await _readBlocks(from, to);
+      // Only the outermost blocks can hold keys outside the range.
+      var first = 0;
+      var last = entries.length;
+      if (startKey != null && from == lo) {
+        while (first < last &&
+            ByteKey.compareBytes(entries[first].key, startKey) < 0) {
+          first++;
         }
-        final entries = await _readBlocks(b, e);
-        for (var i = entries.length - 1; i >= 0; i--) {
-          final entry = entries[i];
-          if (endKey != null && ByteKey.compareBytes(entry.key, endKey) >= 0) {
-            continue;
-          }
-          if (startKey != null &&
-              ByteKey.compareBytes(entry.key, startKey) < 0) {
-            return;
-          }
-          yield entry;
-        }
-        e = b;
-        chunk = scanChunkBytes;
       }
+      if (endKey != null && to == hi) {
+        while (last > first &&
+            ByteKey.compareBytes(entries[last - 1].key, endKey) >= 0) {
+          last--;
+        }
+      }
+      if (first == last) continue;
+      if (first > 0 || last < entries.length) {
+        entries = entries.sublist(first, last);
+      }
+      yield reverse ? entries.reversed.toList() : entries;
     }
   }
 
-  /// Streams every entry in key order (used by compaction).
+  /// [rangeChunks], one entry at a time.
+  Stream<SSTableEntry> range({
+    Uint8List? startKey,
+    Uint8List? endKey,
+    bool reverse = false,
+    int? limitHint,
+  }) => rangeChunks(
+    startKey: startKey,
+    endKey: endKey,
+    reverse: reverse,
+    limitHint: limitHint,
+  ).expand((List<SSTableEntry> entries) => entries);
+
+  /// Streams every entry in key order.
   Stream<SSTableEntry> scanAll() => range();
+
+  /// Looks up those of [keys] named by [wanted], indexes in ascending key
+  /// order, and calls [found] with the index and entry of each one this
+  /// table has.
+  ///
+  /// Entries close to each other in the file are read together.
+  Future<void> getMany(
+    List<Uint8List> keys,
+    List<int> wanted,
+    void Function(int index, SSTableEntry entry) found,
+  ) async {
+    // Entries that may be a wanted one, as (position, index of the key).
+    // Fingerprints can collide, so a key can have several.
+    final candidates = <(int, int)>[];
+    for (final index in wanted) {
+      final key = keys[index];
+      if (ByteKey.compareBytes(key, minKey) < 0 ||
+          ByteKey.compareBytes(key, maxKey) > 0 ||
+          !_bloom.mightContain(key)) {
+        continue;
+      }
+      final from = _blockContaining(key) * indexInterval;
+      final to = from + indexInterval < _entryCount
+          ? from + indexInterval
+          : _entryCount;
+      final fp = _fingerprint(key, 0, key.length);
+      for (var i = from; i < to; i++) {
+        if (_fingerprints[i] == fp) candidates.add((i, index));
+      }
+    }
+    candidates.sort(((int, int) a, (int, int) b) => a.$1 - b.$1);
+
+    var next = 0;
+    while (next < candidates.length) {
+      final begin = _offsets[candidates[next].$1];
+      var end = _offsets[candidates[next].$1 + 1];
+      var last = next + 1;
+      while (last < candidates.length) {
+        final position = candidates[last].$1;
+        if (_offsets[position] - end > _readGapBytes ||
+            _offsets[position + 1] - begin > scanChunkBytes) {
+          break;
+        }
+        end = _offsets[position + 1];
+        last++;
+      }
+      final bytes = await _readSpan(begin, end - begin);
+      for (; next < last; next++) {
+        final (position, index) = candidates[next];
+        final start = _offsets[position];
+        final record = _nextRecord(RecordReader(bytes, start - begin), begin);
+        if (record == null) {
+          throw CorruptionException(
+            'SSTable index points past its data',
+            path: path,
+            offset: start,
+          );
+        }
+        if (ByteKey.compareBytes(record.keyView, keys[index]) == 0) {
+          found(index, record.toEntry());
+        }
+      }
+    }
+  }
 
   /// Every entry in key order, read with one I/O and validated like any
   /// other read. Used to load a whole database into memory.

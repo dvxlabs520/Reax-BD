@@ -467,8 +467,10 @@ class _SlowStore extends _NoStore {
   ) => false;
 
   @override
-  Stream<DocumentRecord> scanDocuments(String collection) async* {
-    yield DocumentRecord('1', <String, dynamic>{'a': value});
+  Stream<List<DocumentRecord>> scanDocuments(String collection) async* {
+    yield <DocumentRecord>[
+      DocumentRecord('1', <String, dynamic>{'a': value}),
+    ];
     await gate?.future;
   }
 }

@@ -57,6 +57,11 @@ abstract final class ValueCodec {
   /// Tag for JSON-encoded structures (maps and heterogeneous lists).
   static const int tagJson = 0x07;
 
+  /// Parses UTF-8 without making a string of it first, where it can.
+  static final Converter<List<int>, Object?> _json = utf8.decoder.fuse(
+    json.decoder,
+  );
+
   /// Encodes [value].
   ///
   /// Throws [SerializationException] when [value] has no representation.
@@ -142,7 +147,7 @@ abstract final class ValueCodec {
         return Uint8List.fromList(Uint8List.sublistView(bytes, 1));
       case tagJson:
         try {
-          return jsonDecode(utf8.decode(Uint8List.sublistView(bytes, 1)));
+          return _json.convert(Uint8List.sublistView(bytes, 1));
         } catch (error) {
           throw SerializationException(
             'Stored JSON value could not be decoded',

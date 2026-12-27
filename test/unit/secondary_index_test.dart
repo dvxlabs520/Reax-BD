@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:reaxdb_dart/src/core/errors/exceptions.dart';
 import 'package:reaxdb_dart/src/core/indexing/index_manager.dart';
 import 'package:reaxdb_dart/src/core/indexing/secondary_index.dart';
+import 'package:reaxdb_dart/src/core/query/document_store.dart';
 import 'package:reaxdb_dart/src/core/query/query_builder.dart';
 import 'package:reaxdb_dart/src/core/storage/storage_engine.dart';
 import 'package:test/test.dart';
@@ -415,8 +416,14 @@ void main() {
       await indexManager.createIndex('users', 'age');
       await store.putDocument('users', '1', {'age': 30});
       // Scanning the document prefix must yield exactly the one document.
-      final List<String> ids = await store.scanDocumentIds('users').toList();
+      final List<String> ids = <String>[
+        await for (final List<DocumentRecord> records in store.scanDocuments(
+          'users',
+        ))
+          for (final DocumentRecord record in records) record.id,
+      ];
       expect(ids, equals(['1']));
+      expect(await store.countDocuments('users'), 1);
     });
   });
 }

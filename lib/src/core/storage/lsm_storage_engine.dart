@@ -413,14 +413,38 @@ final class LsmStorageEngine implements DatabaseEngine {
   @override
   Future<Uint8List?> get(Uint8List key) async {
     _ensureOpen();
-    final slot = _memtable.lookup(key);
+    final MemTableValue? slot = _lookupBuffered(key);
     if (slot != null) return slot.value;
-    for (int i = _sealed.length - 1; i >= 0; i--) {
-      final sealedSlot = _sealed[i].table.lookup(key);
-      if (sealedSlot != null) return sealedSlot.value;
-    }
     final entry = await _lsm.get(key);
     return entry?.value;
+  }
+
+  @override
+  Future<List<Uint8List?>> getMany(List<Uint8List> keys) async {
+    _ensureOpen();
+    // The buffers and the set of tables are read before the first await, so
+    // all the values are of the same moment.
+    final List<MemTableValue?> buffered = <MemTableValue?>[
+      for (final Uint8List key in keys) _lookupBuffered(key),
+    ];
+    final List<SSTableEntry?> stored = await _lsm.getMany(
+      keys,
+      skip: (int i) => buffered[i] != null,
+    );
+    return <Uint8List?>[
+      for (int i = 0; i < keys.length; i++)
+        buffered[i] != null ? buffered[i]!.value : stored[i]?.value,
+    ];
+  }
+
+  MemTableValue? _lookupBuffered(Uint8List key) {
+    final MemTableValue? slot = _memtable.lookup(key);
+    if (slot != null) return slot;
+    for (int i = _sealed.length - 1; i >= 0; i--) {
+      final MemTableValue? sealedSlot = _sealed[i].table.lookup(key);
+      if (sealedSlot != null) return sealedSlot;
+    }
+    return null;
   }
 
   @override
@@ -429,9 +453,28 @@ final class LsmStorageEngine implements DatabaseEngine {
     Uint8List? endKey,
     int? limit,
     bool reverse = false,
+  }) => scanChunks(
+    startKey: startKey,
+    endKey: endKey,
+    limit: limit,
+    reverse: reverse,
+  ).expand((List<KeyValue> entries) => entries);
+
+  @override
+  Stream<KeyValue> scanRanges(List<KeyRange> ranges) =>
+      scanRangeChunks(ranges).expand((List<KeyValue> entries) => entries);
+
+  @override
+  Stream<List<KeyValue>> scanChunks({
+    Uint8List? startKey,
+    Uint8List? endKey,
+    int? limit,
+    bool reverse = false,
   }) {
     _ensureOpen();
-    if (limit != null && limit <= 0) return const Stream<KeyValue>.empty();
+    if (limit != null && limit <= 0) {
+      return const Stream<List<KeyValue>>.empty();
+    }
     // Both sources are snapshots taken now: the memtable cursor copies the
     // rest of its range only if a write happens while it is open, and the
     // LSM scan pins the current set of immutable tables.
@@ -440,11 +483,15 @@ final class LsmStorageEngine implements DatabaseEngine {
     // Newest first: the active memtable, then sealed ones newest to oldest,
     // then the tables. Sealed memtables never change, so their cursors are
     // stable even if their flush finishes while the scan runs.
-    final merged = LsmTree.mergeEntryStreams([
-      _memtableEntries(_memtable.openCursor(start, end, reverse: reverse)),
+    final merged = LsmTree.mergeChunks([
+      _memtableChunks(
+        _memtable.openCursor(start, end, reverse: reverse),
+        limit,
+      ),
       for (int i = _sealed.length - 1; i >= 0; i--)
-        _memtableEntries(
+        _memtableChunks(
           _sealed[i].table.openCursor(start, end, reverse: reverse),
+          limit,
         ),
       _lsm.scan(
         startKey: startKey,
@@ -453,11 +500,14 @@ final class LsmStorageEngine implements DatabaseEngine {
         limitHint: limit,
       ),
     ], reverse: reverse);
-    return _liveEntries(merged, limit);
+    return _liveChunks(merged, limit);
   }
 
   @override
-  Stream<KeyValue> scanRanges(List<KeyRange> ranges) async* {
+  Stream<List<KeyValue>> scanRangeChunks(
+    List<KeyRange> ranges, {
+    int? limitHint,
+  }) async* {
     _ensureOpen();
     // Everything is captured before the first await, so all the ranges show
     // the same moment. Acquired inside the generator: a stream nobody listens
@@ -477,14 +527,15 @@ final class LsmStorageEngine implements DatabaseEngine {
     ];
     try {
       for (int i = 0; i < ranges.length; i++) {
-        yield* _liveEntries(
-          LsmTree.mergeEntryStreams(<Stream<SSTableEntry>>[
+        yield* _liveChunks(
+          LsmTree.mergeChunks(<Stream<List<SSTableEntry>>>[
             for (final MemTableCursor cursor in cursors[i])
-              _memtableEntries(cursor),
+              _memtableChunks(cursor, limitHint),
             _lsm.scan(
               startKey: ranges[i].start,
               endKey: ranges[i].end,
               of: tables,
+              limitHint: limitHint,
             ),
           ]),
           null,
@@ -500,30 +551,51 @@ final class LsmStorageEngine implements DatabaseEngine {
     }
   }
 
-  static Stream<SSTableEntry> _memtableEntries(MemTableCursor cursor) async* {
+  /// The rest of [cursor], in lists of at most [memtableChunkEntries], the
+  /// first one shorter when only about [limitHint] are needed.
+  static Stream<List<SSTableEntry>> _memtableChunks(
+    MemTableCursor cursor,
+    int? limitHint,
+  ) async* {
+    int size = limitHint != null && limitHint < memtableChunkEntries
+        ? limitHint + 1
+        : memtableChunkEntries;
     try {
       while (true) {
-        final e = cursor.next();
-        if (e == null) return;
-        yield e.value.isTombstone
-            ? SSTableEntry.tombstone(e.key.bytes)
-            : SSTableEntry(e.key.bytes, e.value.value!);
+        final List<SSTableEntry> entries = <SSTableEntry>[];
+        while (entries.length < size) {
+          final e = cursor.next();
+          if (e == null) break;
+          entries.add(
+            e.value.isTombstone
+                ? SSTableEntry.tombstone(e.key.bytes)
+                : SSTableEntry(e.key.bytes, e.value.value!),
+          );
+        }
+        if (entries.isEmpty) return;
+        yield entries;
+        size = memtableChunkEntries;
       }
     } finally {
       cursor.close();
     }
   }
 
-  static Stream<KeyValue> _liveEntries(
-    Stream<SSTableEntry> merged,
+  static Stream<List<KeyValue>> _liveChunks(
+    Stream<List<SSTableEntry>> merged,
     int? limit,
   ) async* {
-    var yielded = 0;
-    await for (final e in merged) {
-      if (e.isTombstone) continue;
-      yield KeyValue(e.key, e.value!);
+    int left = limit ?? -1;
+    await for (final List<SSTableEntry> entries in merged) {
+      final List<KeyValue> live = <KeyValue>[];
+      for (final SSTableEntry e in entries) {
+        if (e.isTombstone) continue;
+        live.add(KeyValue(e.key, e.value!));
+        if (--left == 0) break;
+      }
+      if (live.isNotEmpty) yield live;
       // Stop as soon as the limit is reached so no further I/O is issued.
-      if (limit != null && ++yielded >= limit) return;
+      if (left == 0) return;
     }
   }
 

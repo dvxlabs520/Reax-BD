@@ -60,6 +60,30 @@ class CrashOnBatchEngine implements StorageEngine {
   }
 
   @override
+  Stream<List<KeyValue>> scanChunks({
+    Uint8List? startKey,
+    Uint8List? endKey,
+    int? limit,
+    bool reverse = false,
+  }) => scan(
+    startKey: startKey,
+    endKey: endKey,
+    limit: limit,
+    reverse: reverse,
+  ).map((KeyValue pair) => <KeyValue>[pair]);
+
+  @override
+  Stream<List<KeyValue>> scanRangeChunks(
+    List<KeyRange> ranges, {
+    int? limitHint,
+  }) => scanRanges(ranges).map((KeyValue pair) => <KeyValue>[pair]);
+
+  @override
+  Future<List<Uint8List?>> getMany(List<Uint8List> keys) async => <Uint8List?>[
+    for (final Uint8List key in keys) await get(key),
+  ];
+
+  @override
   Stream<KeyValue> scanRanges(List<KeyRange> ranges) async* {
     for (final KeyRange range in ranges) {
       yield* scan(startKey: range.start, endKey: range.end);

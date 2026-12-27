@@ -571,8 +571,13 @@ final class IndexKeyCodec {
   }
 
   /// Extracts the document id from posting key [key] of [definition].
-  static String docIdFromEntryKey(IndexDefinition definition, Uint8List key) {
-    int offset = entryHead(definition).length;
+  /// [headLength] is the length of its [entryHead], when the caller has it.
+  static String docIdFromEntryKey(
+    IndexDefinition definition,
+    Uint8List key, {
+    int? headLength,
+  }) {
+    int offset = headLength ?? entryHead(definition).length;
     for (int i = 0; i < definition.fields.length; i++) {
       offset = IndexValueCodec.skipValue(key, offset);
     }

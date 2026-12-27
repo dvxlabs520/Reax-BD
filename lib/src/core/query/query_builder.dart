@@ -390,11 +390,7 @@ class QueryBuilder {
       return await runner(_spec(), QueryTerminal.count, null) as int;
     }
     if (_conditions.isEmpty && _anyOf.isEmpty && _textSearchQuery == null) {
-      int total = 0;
-      await for (final String _ in _store.scanDocumentIds(collection)) {
-        total++;
-      }
-      return _applyWindowToCount(total);
+      return _applyWindowToCount(await _store.countDocuments(collection));
     }
     int matched = 0;
     await _forEachMatching((DocumentRecord _) {
@@ -561,12 +557,12 @@ class QueryBuilder {
   ///
   /// On the index path candidates are consumed lazily and loaded in chunks,
   /// so a caller that stops early (a `limit` without `orderBy`, `findOne`)
-  /// also stops the index scan. A store that can hand its documents over
+  /// also stops the index scan; [expected] is how many matches it needs. A store that can hand its documents over
   /// synchronously (a database that keeps every value in memory) is read
   /// without an await per document.
   Future<void> _forEachMatching(
     bool Function(DocumentRecord record) visit, {
-    bool stopsEarly = false,
+    int? expected,
   }) async {
     final IndexManager? indexManager = _indexManager;
     final Stream<List<String>>? candidates =
@@ -575,7 +571,7 @@ class QueryBuilder {
             collection,
             _conditions,
             anyOf: _anyOf,
-            stopsEarly: stopsEarly,
+            expected: expected,
           )
         : null;
     if (candidates != null) {
@@ -595,10 +591,12 @@ class QueryBuilder {
     )) {
       return;
     }
-    await for (final DocumentRecord record in _store.scanDocuments(
+    await for (final List<DocumentRecord> records in _store.scanDocuments(
       collection,
     )) {
-      if (_matches(record.document) && !visit(record)) return;
+      for (final DocumentRecord record in records) {
+        if (_matches(record.document) && !visit(record)) return;
+      }
     }
   }
 
@@ -624,7 +622,7 @@ class QueryBuilder {
     await _forEachMatching((DocumentRecord record) {
       matched.add(record);
       return stopAt == null || matched.length < stopAt;
-    }, stopsEarly: stopAt != null);
+    }, expected: stopAt);
 
     onMatched?.call(matched);
 
@@ -767,17 +765,21 @@ class QueryBuilder {
   }) async {
     for (final _JoinSpec spec in _joins) {
       final Map<String, List<Map<String, dynamic>>> buckets = {};
-      await for (final DocumentRecord record in _store.scanDocuments(
+      await for (final List<DocumentRecord> records in _store.scanDocuments(
         spec.collection,
       )) {
-        final dynamic foreignValue = extractFieldValue(
-          record.document,
-          spec.foreignField,
-        );
-        if (foreignValue == null) continue;
-        expiry?.add(record.expiresAt);
-        final String bucketKey = _joinKey(foreignValue);
-        buckets.putIfAbsent(bucketKey, () => []).add(_output(record.document));
+        for (final DocumentRecord record in records) {
+          final dynamic foreignValue = extractFieldValue(
+            record.document,
+            spec.foreignField,
+          );
+          if (foreignValue == null) continue;
+          expiry?.add(record.expiresAt);
+          final String bucketKey = _joinKey(foreignValue);
+          buckets
+              .putIfAbsent(bucketKey, () => [])
+              .add(_output(record.document));
+        }
       }
       for (int i = 0; i < results.length; i++) {
         final dynamic localValue = extractFieldValue(
