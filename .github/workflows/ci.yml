@@ -54,6 +54,33 @@ jobs:
           flutter pub get
           flutter analyze
 
+  # The same tests in a real browser, on IndexedDB, compiled both ways a
+  # Flutter web app can be.
+  web:
+    name: web / Flutter ${{ matrix.flutter }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.50.4', '3.47.9']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ matrix.flutter }}
+          cache: true
+
+      - name: Install dependencies
+        run: dart pub get
+
+      - name: JavaScript
+        run: dart test --platform chrome
+
+      - name: WebAssembly
+        run: dart test --platform chrome --compiler dart2wasm
+
   # The same random work with the newest published version and with this code:
   # every answer has to be the same. Times are compared before a release, on a
   # quiet machine (see tool/quality/compare.dart).

@@ -4,6 +4,7 @@
 // Tests that inject I/O faults are skipped here: the fault hooks are static
 // state of the test isolate, and the engine runs in another one.
 @Tags(<String>['background'])
+@TestOn('vm')
 library;
 
 import 'package:reaxdb_dart/src/reaxdb.dart' show debugOpenInBackground;

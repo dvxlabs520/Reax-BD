@@ -1,3 +1,8 @@
+/// 64-bit hashes: the filter is part of the table files, which a browser
+/// does not have.
+@TestOn('vm')
+library;
+
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';

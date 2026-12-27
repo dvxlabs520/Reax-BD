@@ -164,6 +164,14 @@ abstract interface class DatabaseHost {
   /// One spelling for every way to write [path].
   String canonicalize(String path);
 
+  /// Whether there is a database at [path].
+  Future<bool> databaseExists(String path);
+
+  /// Deletes the database at [path], keeping files that are not ReaxDB's.
+  /// Returns false when there is none. Throws [DatabaseLockedException] when
+  /// it is open.
+  Future<bool> deleteDatabase(String path);
+
   /// Finishes or discards what a crash interrupted at [path], and creates
   /// the place the database lives in.
   Future<void> prepare(String path, String canonical);

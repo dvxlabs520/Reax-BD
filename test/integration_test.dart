@@ -1,8 +1,9 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
+
+import 'support/io.dart';
 
 class Product {
   Product({required this.sku, required this.name, required this.price});
@@ -49,11 +50,11 @@ void main() {
       });
       await source.createIndex('people', <String>['city']);
       final String archive = at('backup.rxdb');
-      final int exported = await source.exportTo(archive);
+      final int exported = await exportArchive(source, archive);
       expect(exported, 4);
       await source.close();
 
-      final ReaxDB restored = await ReaxDB.importFrom(
+      final ReaxDB restored = await importArchive(
         archivePath: archive,
         path: at('restored'),
       );
@@ -76,10 +77,10 @@ void main() {
         final ReaxDB source = await ReaxDB.open(path: at('plain'));
         await source.put('secret', 'value');
         final String archive = at('plain.rxdb');
-        await source.exportTo(archive);
+        await exportArchive(source, archive);
         await source.close();
 
-        final ReaxDB encrypted = await ReaxDB.importFrom(
+        final ReaxDB encrypted = await importArchive(
           archivePath: archive,
           path: at('encrypted'),
           encryption: EncryptionConfig.aes256(
@@ -96,10 +97,10 @@ void main() {
       final ReaxDB source = await ReaxDB.open(path: at('ttl'));
       await source.put('temp', 'v', ttl: const Duration(hours: 1));
       final String archive = at('ttl.rxdb');
-      await source.exportTo(archive);
+      await exportArchive(source, archive);
       await source.close();
 
-      final ReaxDB restored = await ReaxDB.importFrom(
+      final ReaxDB restored = await importArchive(
         archivePath: archive,
         path: at('ttl-restored'),
       );
@@ -114,7 +115,7 @@ void main() {
       final ReaxDB source = await ReaxDB.open(path: at('src2'));
       await source.put('a', 1);
       final String archive = at('src2.rxdb');
-      await source.exportTo(archive);
+      await exportArchive(source, archive);
       await source.close();
 
       final ReaxDB occupied = await ReaxDB.open(path: at('target'));
@@ -122,11 +123,11 @@ void main() {
       await occupied.close();
 
       expect(
-        () => ReaxDB.importFrom(archivePath: archive, path: at('target')),
+        () => importArchive(archivePath: archive, path: at('target')),
         throwsA(isA<DatabaseLockedException>()),
       );
 
-      final ReaxDB replaced = await ReaxDB.importFrom(
+      final ReaxDB replaced = await importArchive(
         archivePath: archive,
         path: at('target'),
         overwrite: true,
@@ -218,7 +219,7 @@ Future<void> main() async {
       );
       expect(result.stdout, contains('locked'));
       await db.close();
-    });
+    }, testOn: 'vm');
 
     test('the lock is released on close and the path reopens', () async {
       ReaxDB db = await ReaxDB.open(path: at('reopen'));

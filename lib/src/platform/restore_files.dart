@@ -269,3 +269,88 @@ Future<void> installRestoredDatabase(
   await File(p.join(path, restoreCompleteMarker)).delete();
   await _discardReplaced(Directory(replaced), path);
 }
+
+/// Deletes the database in the directory [path] and the directory, or only
+/// the database when the directory holds other files too.
+///
+/// Returns false when there is no database there.
+Future<bool> deleteDatabaseDirectory(String path) async {
+  // As the next open would: a restore that a crash interrupted could
+  // otherwise bring the database back.
+  await recoverInterruptedRestore(p.canonicalize(path));
+  final String target = p.absolute(await followLink(p.normalize(path)));
+  if (!await File(p.join(target, databaseHeaderFileName)).exists()) {
+    return false;
+  }
+  // Proves that nothing has it open; released before deleting because
+  // Windows does not delete open files.
+  final DatabaseLock lock = await DatabaseLock.acquire(p.canonicalize(target));
+  await lock.release();
+
+  final Directory wal = Directory(p.join(target, 'wal'));
+  final bool onlyOurs =
+      await _allOwned(Directory(target), _isDatabaseEntry) &&
+      await _allOwned(wal, WriteAheadLog.ownsFile);
+  if (onlyOurs) {
+    // Gone at once, whatever happens next: a crash leaves a directory that a
+    // later open takes for an abandoned restore, and removes.
+    final Directory doomed = Directory(
+      '$target.importing-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    await retryWhileBusy(() => Directory(target).rename(doomed.path));
+    await retryWhileBusy(() => doomed.delete(recursive: true));
+    return true;
+  }
+  // The header goes last: until then the database counts as existing, and
+  // deleting it again finishes the work.
+  for (final Directory directory in <Directory>[
+    Directory(p.join(target, 'tables')),
+    wal,
+  ]) {
+    await _deleteOwned(
+      directory,
+      p.equals(directory.path, wal.path) ? WriteAheadLog.ownsFile : (_) => true,
+    );
+  }
+  await _deleteOwned(
+    Directory(target),
+    (String name) =>
+        _isDatabaseEntry(name) &&
+        name != databaseHeaderFileName &&
+        !LsmStorageEngine.ownsEntry(name),
+  );
+  await retryWhileBusy(
+    () => File(p.join(target, databaseHeaderFileName)).delete(),
+  );
+  return true;
+}
+
+Future<bool> _allOwned(
+  Directory directory,
+  bool Function(String name) owned,
+) async {
+  if (!await directory.exists()) return true;
+  return directory
+      .list(followLinks: false)
+      .every((FileSystemEntity entity) => owned(p.basename(entity.path)));
+}
+
+/// Deletes the [owned] entries of [directory], and the directory if nothing
+/// is left in it.
+Future<void> _deleteOwned(
+  Directory directory,
+  bool Function(String name) owned,
+) async {
+  if (!await directory.exists()) return;
+  bool empty = true;
+  await for (final FileSystemEntity entity in directory.list(
+    followLinks: false,
+  )) {
+    if (owned(p.basename(entity.path))) {
+      await retryWhileBusy(() => entity.delete(recursive: true));
+    } else {
+      empty = false;
+    }
+  }
+  if (empty) await retryWhileBusy(directory.delete);
+}

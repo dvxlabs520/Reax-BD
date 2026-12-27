@@ -1,7 +1,7 @@
 /// Cleanup of temporary directories in tests that abandon an engine.
 library;
 
-import 'dart:io';
+import 'io.dart';
 
 /// Deletes [dir] recursively.
 ///

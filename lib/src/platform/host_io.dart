@@ -33,6 +33,13 @@ final class _IoHost implements DatabaseHost {
   String canonicalize(String path) => p.canonicalize(path);
 
   @override
+  Future<bool> databaseExists(String path) =>
+      File(p.join(path, databaseHeaderFileName)).exists();
+
+  @override
+  Future<bool> deleteDatabase(String path) => deleteDatabaseDirectory(path);
+
+  @override
   Future<void> prepare(String path, String canonical) async {
     // Finish (or discard) a 1.x migration a crash interrupted, before the
     // directory is created: an interrupted swap can leave the path missing.

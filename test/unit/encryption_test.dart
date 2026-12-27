@@ -628,7 +628,7 @@ void main() {
       }
       // A synchronous 210,000-round PBKDF2 would starve the timer entirely.
       expect(ticks, greaterThan(5));
-    });
+    }, testOn: 'vm');
 
     test('raises the same errors as the sync factory', () async {
       await expectLater(

@@ -4,21 +4,19 @@
 /// public API; it fails on 2.7.0, in some cases only with `background: true`
 /// (test/background_suite_test.dart), and passes now.
 /// `engine_regression_2_8_0_test.dart` covers the storage engine.
-@TestOn('vm')
 library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaxdb_dart/reaxdb_dart.dart';
-import 'package:reaxdb_dart/reaxdb_dart_io.dart';
 import 'package:reaxdb_dart/src/legacy/legacy_encryption.dart';
 import 'package:test/test.dart';
+
+import '../support/io.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -193,8 +191,8 @@ void main() {
           'whole',
           '\uFEFFk',
         ]);
-        await db.exportTo(at('bom.rxdb'));
-        final ReaxDB copy = await ReaxDB.importFrom(
+        await exportArchive(db, at('bom.rxdb'));
+        final ReaxDB copy = await importArchive(
           archivePath: at('bom.rxdb'),
           path: at('bom_copy$memory'),
         );
@@ -237,7 +235,7 @@ void main() {
 
       test('integers beyond 2^53 are compared exactly', () async {
         final ReaxDB db = await open();
-        const int id = 1234567890123456789;
+        final int id = int.parse('1234567890123456789');
         await db.put('o:1', <String, dynamic>{'uid': id});
         await db.put('u:1', <String, dynamic>{'id': id, 'name': 'right'});
         await db.put('u:2', <String, dynamic>{'id': id + 1, 'name': 'wrong'});
@@ -251,13 +249,15 @@ void main() {
           <String>['right'],
         );
 
-        await db.put('n:1', <String, dynamic>{'v': 9007199254740993});
+        await db.put('n:1', <String, dynamic>{
+          'v': int.parse('9007199254740993'),
+        });
         await db.createIndex('n', <String>['v']);
         expect(
           await db.query('n').whereGreaterThan('v', 9007199254740992.0).find(),
           hasLength(1),
         );
-      });
+      }, testOn: 'vm');
 
       test('sum and avg do not wrap around', () async {
         final ReaxDB db = await open();
@@ -293,7 +293,7 @@ void main() {
           ]);
         }
         expect(paged, ids);
-        const int max = 9223372036854775807;
+        final int max = int.parse('9223372036854775807');
         expect(
           await db.query('a').orderBy('v').offset(1).limit(max).find(),
           hasLength(49),
@@ -427,8 +427,8 @@ void main() {
       expect(await db.get<int>('k'), 1);
       expect(File(p.join(path, 'notes.txt')).readAsStringSync(), 'keep me');
       expect(File(p.join(path, 'photos', 'a.jpg')).existsSync(), isTrue);
-      expect(root.listSync(), hasLength(1));
-    });
+      expect(await namesIn(root), hasLength(1));
+    }, testOn: 'vm');
 
     test('an interrupted swap survives a file created meanwhile', () async {
       final String path = at('swap');
@@ -441,7 +441,7 @@ void main() {
       final ReaxDB again = await openAt(path);
       expect(await again.get<String>('k'), 'only copy');
       expect(File(p.join(path, 'other.txt')).readAsStringSync(), 'new');
-    });
+    }, testOn: 'vm');
 
     test('old temporary copies are removed, recent ones are not', () async {
       final String path = at('temp');
@@ -465,13 +465,13 @@ void main() {
         'temp.importing-2',
         'temp.rekey-2.rxdb',
       });
-    });
+    }, testOn: 'vm');
 
     test('importFrom accepts a path that ends in a separator', () async {
       final ReaxDB db = await openAt(at('src'));
       await db.put('k', 1);
-      await db.exportTo(at('b.rxdb'));
-      final ReaxDB copy = await ReaxDB.importFrom(
+      await exportArchive(db, at('b.rxdb'));
+      final ReaxDB copy = await importArchive(
         archivePath: at('b.rxdb'),
         path: '${at('copy')}${p.separator}',
       );
@@ -490,7 +490,7 @@ void main() {
       expect(FileSystemEntity.isLinkSync(at('link')), isTrue);
       db = await openAt(real, encryption: _key(1));
       expect(await db.get<String>('k'), 'secret');
-    }, testOn: '!windows');
+    }, testOn: 'vm && !windows');
 
     test('close during rekey waits for it', () async {
       final String path = at('busy');
@@ -503,22 +503,22 @@ void main() {
       final ReaxDB next = await rekeyed;
       expect(await next.get<int>('k7'), 7);
       await next.close();
-      expect(root.listSync(), hasLength(1));
+      expect(await namesIn(root), hasLength(1));
     });
 
     test('a key was given: plain archives are refused', () async {
       final ReaxDB db = await openAt(at('evil'));
       await db.put('admin', true);
-      await db.exportTo(at('plain.rxdb'));
+      await exportArchive(db, at('plain.rxdb'));
       await expectLater(
-        ReaxDB.importFrom(
+        importArchive(
           archivePath: at('plain.rxdb'),
           path: at('target'),
           archiveEncryption: _key(1),
         ),
         throwsA(isA<EncryptionException>()),
       );
-      expect(Directory(at('target')).existsSync(), isFalse);
+      expect(await somethingAt(at('target')), isFalse);
     });
 
     test('an archive with a missing record is refused', () async {
@@ -526,8 +526,8 @@ void main() {
       await db.putBatch(<String, Object?>{
         for (int i = 0; i < 10; i++) 'k$i': i,
       });
-      await db.exportTo(at('ten.rxdb'), encryption: _key(1));
-      final Uint8List bytes = File(at('ten.rxdb')).readAsBytesSync();
+      await exportArchive(db, at('ten.rxdb'), encryption: _key(1));
+      final Uint8List bytes = await readArchive(at('ten.rxdb'));
       int at0 = 8; // magic, version, flags, kdf
       int varint() {
         int value = 0;
@@ -554,14 +554,14 @@ void main() {
         at('cut.rxdb'),
       ).writeAsBytesSync(<int>[...cut, ...sha256.convert(cut).bytes]);
       await expectLater(
-        ReaxDB.importFrom(
+        importArchive(
           archivePath: at('cut.rxdb'),
           path: at('target'),
           archiveEncryption: _key(1),
         ),
         throwsA(isA<CorruptionException>()),
       );
-    });
+    }, testOn: 'vm');
   });
 
   test(
@@ -599,6 +599,7 @@ void main() {
         expect(File(p.join(path, name)).readAsBytesSync(), bytes);
       });
     },
+    testOn: 'vm',
   );
 
   test('a wrong 1.x xor key is refused instead of migrating garbage', () async {
@@ -648,7 +649,7 @@ void main() {
     final ReaxDB db = await migrate('mysecret-A');
     expect(await db.keys().length, 100);
     expect(await db.get<int>('k:3'), 3);
-  });
+  }, testOn: 'vm');
 
   group('logging', () {
     test('a file output gets every record, also after a rekey', () async {
@@ -670,10 +671,10 @@ void main() {
       );
       await db.put('k', 1);
       db = await db.rekey(_key(1));
-      await db.exportTo(at('after.rxdb'));
+      await exportArchive(db, at('after.rxdb'));
       await db.close();
       expect(File(at('db.txt')).readAsStringSync(), contains('after.rxdb'));
-    });
+    }, testOn: 'vm');
   });
 
   test('conflict errors do not reveal the key', () async {
@@ -723,5 +724,5 @@ void main() {
       }
     }
     expect(await db.get<int>('a'), 1);
-  });
+  }, testOn: 'vm');
 }

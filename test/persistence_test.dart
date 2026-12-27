@@ -1,8 +1,9 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
+
+import 'support/io.dart';
 
 void main() {
   late Directory root;
@@ -160,18 +161,10 @@ void main() {
     await db.flush();
     await db.close();
 
-    bool found = false;
-    await for (final FileSystemEntity entity in Directory(
-      at('enc2'),
-    ).list(recursive: true)) {
-      if (entity is! File) continue;
-      final List<int> bytes = await entity.readAsBytes();
-      if (String.fromCharCodes(
-        bytes.where((int b) => b >= 32 && b < 127),
-      ).contains('PLAINTEXT_MARKER_STRING')) {
-        found = true;
-      }
-    }
-    expect(found, isFalse, reason: 'plaintext leaked to disk');
+    expect(
+      (await storedText(at('enc2'))).contains('PLAINTEXT_MARKER_STRING'),
+      isFalse,
+      reason: 'plaintext leaked to disk',
+    );
   });
 }

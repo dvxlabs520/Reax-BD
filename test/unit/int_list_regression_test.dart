@@ -1,9 +1,9 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
 
+import '../support/io.dart';
 import '../support/temp_dir.dart';
 
 void main() {

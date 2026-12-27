@@ -421,7 +421,9 @@ int? _compareScalars(dynamic a, dynamic b) {
       final num x = a as num;
       final num y = b as num;
       // Rounding to double is monotonic, so ints compare exactly as ints.
-      if (x is int && y is int) return x.compareTo(y);
+      // `==` first: in JavaScript -0.0 is an int, and compareTo puts it
+      // before 0.
+      if (x is int && y is int) return x == y ? 0 : x.compareTo(y);
       final double dx = x.toDouble();
       final double dy = y.toDouble();
       if (dx.isNaN || dy.isNaN) return null;
@@ -463,7 +465,7 @@ int _compareExactTies(dynamic a, dynamic b) {
 
 /// Compares two numbers whose double encodings are equal, exactly.
 int _compareNumbersExactly(num a, num b) {
-  if (a is int && b is int) return a.compareTo(b);
+  if (a is int && b is int) return a == b ? 0 : a.compareTo(b);
   if (a is double && b is double) return 0;
   // One int, one double with the same rounded value: the double is
   // integral and finite, so the comparison is exact in BigInt.
