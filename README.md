@@ -212,6 +212,9 @@ if (!db.hasIndex('users', 'email')) {
 }
 ```
 
+If there already is an index on that field that is not unique, remove it first
+with `dropIndex('users', ['email'])`.
+
 ### Typed objects
 
 No code generation: give ReaxDB your `fromJson` and `toJson`.

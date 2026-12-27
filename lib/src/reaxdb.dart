@@ -2104,7 +2104,8 @@ final class ReaxDB {
   /// has expired no longer counts.
   ///
   /// An index stays in the database, so it is created only once: creating it
-  /// again throws a [QueryException].
+  /// again throws a [QueryException]. To make one unique that is not, remove
+  /// it first with [dropIndex].
   ///
   /// ```dart
   /// if (!db.hasIndex('users', 'email')) {

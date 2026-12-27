@@ -94,6 +94,7 @@ class _KeySpaceState extends State<KeySpace> {
   void _read() => _rows = _db!.scanSync<Map<String, dynamic>>().toList();
 
   Future<void> _save() async {
+    if (_saving) return;
     final ReaxDB db = _db!;
     setState(() => _saving = true);
     try {

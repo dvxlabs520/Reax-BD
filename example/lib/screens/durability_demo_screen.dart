@@ -81,6 +81,7 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
   }
 
   Future<void> _run() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _measurements.clear();
@@ -117,6 +118,7 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
   }
 
   Future<void> _perWriteOverride() async {
+    if (_busy) return;
     setState(() => _busy = true);
     const String name = 'durability_override';
     try {

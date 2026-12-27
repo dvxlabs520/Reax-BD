@@ -75,6 +75,7 @@ class _BackupBodyState extends State<_BackupBody> {
   }
 
   Future<void> _run(Future<void> Function() body) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await body();

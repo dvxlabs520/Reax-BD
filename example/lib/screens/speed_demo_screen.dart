@@ -105,6 +105,7 @@ class _SpeedBodyState extends State<_SpeedBody> {
   }
 
   Future<void> _run() async {
+    if (_busy) return;
     final ReaxDB db = widget.db;
     final int documents = widget.documents;
     String key(int i) => 'product:${i.toString().padLeft(6, '0')}';

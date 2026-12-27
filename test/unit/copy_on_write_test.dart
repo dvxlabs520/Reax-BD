@@ -167,7 +167,7 @@ List<Object?> containers(Object? value) => <Object?>[
 /// Returns everything seen, and how it ended.
 List<Object?> loopAndChange(Object? target, int seed) {
   final Random r = Random(seed);
-  final int way = r.nextInt(5);
+  final int way = r.nextInt(6);
   final int when = r.nextInt(4);
   final int change = r.nextInt(6);
   final int again = r.nextInt(6);
@@ -240,6 +240,14 @@ List<Object?> loopAndChange(Object? target, int seed) {
           for (final String key in target.keys) {
             visit(target[key]);
           }
+        case 5:
+          // Asks about the map while it gets smaller, and may give up.
+          target.removeWhere((String key, dynamic value) {
+            seen.addAll(<Object?>[key, value, target.length]);
+            if (seed % 7 == 0 && step == when) throw StateError('enough');
+            if (seed % 5 == 0) visit(key);
+            return target.length > index;
+          });
       }
     } else if (target is List<dynamic>) {
       switch (way) {
@@ -255,17 +263,31 @@ List<Object?> loopAndChange(Object? target, int seed) {
           for (final Object? value in target) {
             visit(value);
           }
+        case 5:
+          target.setAll(min(index, target.length), <dynamic>['x', 'y']);
       }
     }
   } on ConcurrentModificationError {
     seen.add('ConcurrentModificationError');
   } on RangeError {
     seen.add('RangeError');
+  } on StateError {
+    seen.add('StateError');
   }
   return seen;
 }
 
 void main() {
+  test('removeWhere sees the map without what it already removed', () {
+    final Map<String, dynamic> map =
+        shareValue(<String, dynamic>{for (int i = 0; i < 8; i++) 'e$i': i})!
+            as Map<String, dynamic>;
+    final Map<String, dynamic> plain = <String, dynamic>{...map};
+    map.removeWhere((_, _) => map.length > 3);
+    plain.removeWhere((_, _) => plain.length > 3);
+    expect(map, plain);
+  });
+
   test('a loop that changes what it goes through ends the same way', () {
     int errors = 0;
     for (int seed = 0; seed < 20000; seed++) {

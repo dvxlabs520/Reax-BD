@@ -87,6 +87,7 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
   }
 
   Future<void> _run(Future<void> Function() body) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await body();
@@ -153,6 +154,10 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
   });
 
   Future<void> _concurrentTransfers() => _run(() async {
+    if (_checkingBalance < 100) {
+      _console.warning('Checking has less than 100. Reset the accounts first.');
+      return;
+    }
     _console.section('Ten concurrent transfers of 10');
     final int before = _checkingBalance + _savingsBalance;
     await Future.wait<void>(<Future<void>>[

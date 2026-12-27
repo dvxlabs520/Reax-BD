@@ -61,6 +61,7 @@ void main() {
   for (final (Size size, double textScale) in <(Size, double)>[
     (const Size(320, 568), 1),
     (const Size(320, 568), 2),
+    (const Size(320, 568), 3),
     (const Size(844, 390), 1),
     (const Size(844, 390), 2),
     (const Size(390, 844), 2),
@@ -171,7 +172,19 @@ void main() {
       await press(tester, 'Ten at once');
       await settleUntil(tester, () => shows(find.text(savings)));
     }
-    await settle(tester, rounds: 20);
+    await press(tester, 'Ten at once');
+    await settleUntil(tester, () => shows(find.text('1900')));
+    await settle(tester, rounds: 10);
+    await tester.ensureVisible(find.text('Ten at once'));
+    await tester.pump();
+    await tester.tap(find.text('Ten at once'));
+    await tester.tap(find.text('Ten at once'));
+    await settleUntil(tester, () => find.text('2000').evaluate().length == 2);
+    // There is nothing left to transfer. Two taps at once are only one.
+    await settle(tester, rounds: 10);
+    await press(tester, 'Ten at once');
+    await settleUntil(tester, () => shows(find.textContaining('Reset the')));
+    expect(find.text('2000'), findsWidgets);
     expect(find.textContaining('Exception'), findsNothing);
     expect(find.textContaining('No update was lost'), findsWidgets);
     await unmount(tester);
@@ -190,8 +203,8 @@ void main() {
     for (int i = 1; i <= 3; i++) {
       await settle(tester, rounds: 10);
       // The second tap is ignored while the first one is saving.
-      await press(tester, 'Add contact');
-      await press(tester, 'Add contact');
+      await tester.tap(find.text('Add contact'));
+      await tester.tap(find.text('Add contact'));
       await contacts(i);
     }
     await tester.tap(find.byTooltip('Delete').first);
@@ -237,11 +250,17 @@ void main() {
       await tester.pumpWidget(const ReaxDBExampleApp());
       await tester.tap(find.text('Chat').first);
       await settleUntil(tester, () => shows(find.byType(TextField)));
-      tester.view.physicalSize = const Size(390, 900);
-      await settle(tester, rounds: 5);
-      await tester.binding.handlePopRoute();
-      await settle(tester, rounds: 5);
-      expect(find.text('Save a record'), findsOneWidget);
+      for (final double width in <double>[1400, 390]) {
+        tester.view.physicalSize = Size(width, 900);
+        await settle(tester, rounds: 5);
+        await tester.binding.handlePopRoute();
+        await settle(tester, rounds: 5);
+        expect(find.text('Save a record'), findsOneWidget, reason: '$width');
+        tester.view.physicalSize = const Size(1400, 900);
+        await settle(tester, rounds: 5);
+        await tester.tap(find.text('Chat').first);
+        await settleUntil(tester, () => shows(find.byType(TextField)));
+      }
       await unmount(tester);
     });
 

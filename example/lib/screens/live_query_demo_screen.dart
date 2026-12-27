@@ -125,6 +125,7 @@ class _ContactsBodyState extends State<_ContactsBody> {
   bool _saving = false;
 
   Future<void> _run(Future<void> Function() action) async {
+    if (_saving) return;
     setState(() => _saving = true);
     await untilClosed(action);
     if (mounted) setState(() => _saving = false);

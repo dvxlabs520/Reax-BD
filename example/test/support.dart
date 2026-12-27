@@ -100,6 +100,7 @@ Future<void> press(WidgetTester tester, String label) async {
   await tester.ensureVisible(text.first);
   await tester.pump();
   await tester.tap(text.first);
+  await tester.pump();
 }
 
 /// Leaves the page and waits until it has closed its database. Closing it

@@ -95,6 +95,16 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
     return _mine.remove(key);
   }
 
+  /// By the map itself, which removes each entry before it asks about the
+  /// next one.
+  @override
+  void removeWhere(bool Function(String key, dynamic value) test) =>
+      _mine.removeWhere((String key, dynamic value) {
+        final bool remove = test(key, value);
+        if (remove) _changes++;
+        return remove;
+      });
+
   @override
   void clear() {
     if (_map.isEmpty) return;
@@ -123,10 +133,11 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
   void forEach(void Function(String key, dynamic value) action) {
     final Map<String, dynamic> readable = _readable;
     if (_own) return readable.forEach(action);
-    final Iterator<MapEntry<String, dynamic>> all = entries.iterator;
-    while (all.moveNext()) {
-      action(all.current.key, all.current.value);
-    }
+    final int changes = _changes;
+    readable.forEach((String key, dynamic value) {
+      action(key, _own ? _map[key] : value);
+      if (_changes != changes) throw ConcurrentModificationError(this);
+    });
   }
 
   // Views, like those of any map: they show the changes made later.
@@ -283,6 +294,10 @@ final class CopyOnWriteList extends ListBase<dynamic> {
   @override
   void insertAll(int index, Iterable<dynamic> iterable) =>
       _mine.insertAll(index, identical(iterable, this) ? _mine : iterable);
+
+  @override
+  void setAll(int index, Iterable<dynamic> iterable) =>
+      _mine.setAll(index, identical(iterable, this) ? _mine : iterable);
 
   @override
   dynamic removeAt(int index) => _mine.removeAt(index);
