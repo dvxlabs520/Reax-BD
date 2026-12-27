@@ -219,12 +219,13 @@ const Duration _abandonedAfter = Duration(days: 1);
 ///
 /// Null for a number that is not a time, so a database or directory of the
 /// user that happens to be called `<database>.replaced-2` is never taken for
-/// one. Any time will do, as the clock of a device can be decades behind.
+/// one, nor one that ends in a date. Any other time will do, as the clock of
+/// a device can be decades behind.
 int? _createdAt(String name) {
   final int? micros = int.tryParse(
     name.substring(name.lastIndexOf('-') + 1).replaceFirst('.rxdb', ''),
   );
-  return micros != null && micros >= 10000000000 ? micros : null;
+  return micros != null && micros >= 100000000 ? micros : null;
 }
 
 /// Whether [path], one of those, is abandoned. One from a clock that was
@@ -325,19 +326,22 @@ Future<void> installRestoredDatabase(
 /// Returns false when there is no database there.
 Future<bool> deleteDatabaseDirectory(String path) async {
   // As the next open would: a restore or migration that a crash interrupted
-  // could otherwise bring the database back.
-  await LegacyMigration.recoverInterrupted(p.canonicalize(path));
-  await recoverInterruptedRestore(p.canonicalize(path));
+  // could otherwise bring the database back. A migrated copy next to a
+  // database that is in place is deleted below instead.
   final String target = p.absolute(await followLink(p.normalize(path)));
-  if (!await File(p.join(target, databaseHeaderFileName)).exists()) {
-    return false;
+  final File header = File(p.join(target, databaseHeaderFileName));
+  if (!await header.exists()) {
+    await LegacyMigration.recoverInterrupted(p.canonicalize(path));
   }
+  await recoverInterruptedRestore(p.canonicalize(path));
+  if (!await header.exists()) return false;
   // Proves that nothing has it open; released before deleting because
   // Windows does not delete open files.
   final DatabaseLock lock = await DatabaseLock.acquire(p.canonicalize(target));
   await lock.release();
   // The same for the copies that recovery leaves alone while the database is
   // in place. They go first: a crash here leaves the database as it was.
+  await LegacyMigration.discardCompleted(p.canonicalize(path));
   final _Leftovers leftovers = await _Leftovers.of(target);
   for (final Directory old in leftovers.replaced) {
     await _discardReplaced(old, target);

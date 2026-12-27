@@ -120,6 +120,11 @@ final class _IoHost implements DatabaseHost {
       await markerFile.close();
     }
     syncDirectory(staging);
+    // The database being replaced may be one that a crash left next to where
+    // it belongs. Left there, it would claim that place.
+    if (overwrite && await LegacyMigration.isInterruptedAfterCompletion(path)) {
+      await LegacyMigration.discardCompleted(path);
+    }
     await installRestoredDatabase(Directory(staging), path, overwrite);
   }
 
