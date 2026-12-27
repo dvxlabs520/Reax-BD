@@ -132,6 +132,20 @@ void main() {
   });
 
   group('authentication', () {
+    test('every byte of the nonce is random', () {
+      final EncryptionEngine engine = aesEngine();
+      final List<Set<int>> seen = List<Set<int>>.generate(12, (_) => <int>{});
+      for (int i = 0; i < 500; i++) {
+        final Uint8List sealed = engine.encrypt(plaintext);
+        for (int at = 0; at < 12; at++) {
+          seen[at].add(sealed[2 + at]);
+        }
+      }
+      for (final Set<int> values in seen) {
+        expect(values.length, greaterThan(150));
+      }
+    });
+
     test('tampering with any single ciphertext byte throws', () {
       final EncryptionEngine engine = aesEngine();
       final Uint8List ciphertext = engine.encrypt(plaintext);
