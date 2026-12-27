@@ -135,6 +135,25 @@ final class ReaxCollection<T> {
     ];
   }
 
+  /// Streams the documents matching a query built by [build]: once when
+  /// listened to, and again after every change that can affect them. See
+  /// [QueryBuilder.watch].
+  ///
+  /// ```dart
+  /// final Stream<List<User>> adults = users.watchQuery((q) => q
+  ///     .whereGreaterThanOrEqual('age', 18)
+  ///     .orderBy('name'));
+  /// ```
+  Stream<List<T>> watchQuery([void Function(QueryBuilder query)? build]) {
+    final QueryBuilder query = _db.query(name);
+    build?.call(query);
+    return query.watch().map(
+      (List<Map<String, dynamic>> documents) => <T>[
+        for (final Map<String, dynamic> json in documents) fromJson(json),
+      ],
+    );
+  }
+
   /// Returns a raw query builder over this collection.
   QueryBuilder query() => _db.query(name);
 

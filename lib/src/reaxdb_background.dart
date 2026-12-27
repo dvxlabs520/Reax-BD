@@ -533,6 +533,7 @@ final class _BackgroundReaxDB extends ReaxDB {
       collection: collection,
       store: _documentStore,
       runner: _runQuery,
+      observe: _observe,
     );
   }
 
@@ -620,6 +621,17 @@ final class _BackgroundReaxDB extends ReaxDB {
           return subscription.cancel();
         };
     });
+  }
+
+  @override
+  void Function() _observe(HubObserver observer) {
+    final String pattern = '${observer.prefix}*';
+    final void Function() stop = _hub.observe(observer);
+    _client.notify(_opWatchOn, pattern);
+    return () {
+      stop();
+      _client.notify(_opWatchOff, pattern);
+    };
   }
 
   // -- maintenance ------------------------------------------------------------

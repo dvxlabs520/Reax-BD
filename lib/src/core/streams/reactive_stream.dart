@@ -361,6 +361,7 @@ final class ChangeStreamHub {
   final Map<String, StreamController<DatabaseChangeEvent>> _exact = {};
   final Map<String, StreamController<DatabaseChangeEvent>> _byPrefix = {};
   final Map<String, _GlobWatcher> _globs = {};
+  final Set<HubObserver> _observers = {};
   bool _closed = false;
 
   /// Whether [close] has been called.
@@ -385,7 +386,20 @@ final class ChangeStreamHub {
       _exact.containsKey(key) ||
       _byPrefix.isNotEmpty ||
       _globs.isNotEmpty ||
-      (tap != null && (tapFilter?.call(key) ?? true));
+      (tap != null && (tapFilter?.call(key) ?? true)) ||
+      _observers.any((HubObserver o) => key.startsWith(o.prefix));
+
+  /// Calls [observer] synchronously with every event for a key under its
+  /// prefix, before any subscription sees the event and can change the value
+  /// it carries. Unlike [watch] nothing is ever queued. Returns the function
+  /// that stops it.
+  void Function() observe(HubObserver observer) {
+    if (_closed) {
+      throw const DatabaseClosedException('ChangeStreamHub is closed');
+    }
+    _observers.add(observer);
+    return () => _observers.remove(observer);
+  }
 
   /// Delivers [event] to every matching pattern subscription.
   ///
@@ -395,6 +409,11 @@ final class ChangeStreamHub {
       throw const DatabaseClosedException('ChangeStreamHub is closed');
     }
     tap?.call(event);
+    if (_observers.isNotEmpty) {
+      for (final HubObserver observer in _observers.toList()) {
+        if (event.key.startsWith(observer.prefix)) observer.onEvent(event);
+      }
+    }
     _exact[event.key]?.add(event);
 
     if (_byPrefix.isNotEmpty) {
@@ -538,6 +557,11 @@ final class ChangeStreamHub {
     _exact.clear();
     _byPrefix.clear();
     _globs.clear();
+    final List<HubObserver> observers = _observers.toList();
+    _observers.clear();
+    for (final HubObserver observer in observers) {
+      observer.onClose();
+    }
     await Future.wait(pending);
   }
 
@@ -602,6 +626,21 @@ final class ChangeStreamHub {
       return watcher;
     });
   }
+}
+
+/// What [ChangeStreamHub.observe] calls. Neither function may throw.
+final class HubObserver {
+  /// Observes the keys that start with [prefix].
+  HubObserver(this.prefix, {required this.onEvent, required this.onClose});
+
+  /// The start of the keys observed, taken literally.
+  final String prefix;
+
+  /// Called with every event, while it is being published.
+  final void Function(DatabaseChangeEvent event) onEvent;
+
+  /// Called once when the hub closes.
+  final void Function() onClose;
 }
 
 final class _GlobWatcher {
