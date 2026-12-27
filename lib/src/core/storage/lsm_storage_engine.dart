@@ -451,6 +451,49 @@ final class LsmStorageEngine implements StorageEngine {
     return _liveEntries(merged, limit);
   }
 
+  @override
+  Stream<KeyValue> scanRanges(List<KeyRange> ranges) async* {
+    _ensureOpen();
+    // Everything is captured before the first await, so all the ranges show
+    // the same moment. Acquired inside the generator: a stream nobody listens
+    // to holds nothing.
+    final TableSnapshot tables = _lsm.snapshot();
+    final List<MemTable> memtables = <MemTable>[
+      _memtable,
+      for (int i = _sealed.length - 1; i >= 0; i--) _sealed[i].table,
+    ];
+    final List<List<MemTableCursor>> cursors = <List<MemTableCursor>>[
+      for (final KeyRange range in ranges)
+        <MemTableCursor>[
+          for (final MemTable table in memtables)
+            table.openCursor(ByteKey(range.start), ByteKey(range.end)),
+        ],
+    ];
+    try {
+      for (int i = 0; i < ranges.length; i++) {
+        yield* _liveEntries(
+          LsmTree.mergeEntryStreams(<Stream<SSTableEntry>>[
+            for (final MemTableCursor cursor in cursors[i])
+              _memtableEntries(cursor),
+            _lsm.scan(
+              startKey: ranges[i].start,
+              endKey: ranges[i].end,
+              of: tables,
+            ),
+          ]),
+          null,
+        );
+      }
+    } finally {
+      for (final List<MemTableCursor> range in cursors) {
+        for (final MemTableCursor cursor in range) {
+          cursor.close();
+        }
+      }
+      _lsm.release(tables);
+    }
+  }
+
   static Stream<SSTableEntry> _memtableEntries(MemTableCursor cursor) async* {
     try {
       while (true) {

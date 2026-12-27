@@ -38,6 +38,8 @@ Data:
 - A key or string that starts with U+FEFF keeps that character, and a string
   value with half of a surrogate pair is stored exactly.
 - `query.update` keeps the expiry of the documents it changes.
+- A key with half of a surrogate pair is refused with `InvalidKeyException`.
+  Two such keys could silently overwrite each other.
 - A power loss during a change of log file could leave a database that did not
   open, with `SyncMode.os` or `SyncMode.none`.
 - What a failed write leaves on disk when it cannot be undone no longer comes
@@ -60,12 +62,15 @@ Hangs, locks and isolates:
 - A request that closes several deadlocks at once has all of them resolved.
 - `exportTo` and `importFrom` with a passphrase derive the key in another
   isolate instead of blocking the app for up to a second.
+- A busy database lock is never taken for a file system without locks.
 - An open that fails releases its files, and a lock file that cannot be opened
   is an error instead of being ignored.
 
 Queries and values:
 
 - `orderBy` orders equal values by id, so pages are stable.
+- `whereIn` on an index could miss a document that changed from one listed
+  value to another during the query.
 - `avg` and `sum` do not overflow, and joins and indexes compare integers
   beyond 2^53 exactly.
 - `aggregate(distinct)` takes linear time, `limit` accepts any value, and a

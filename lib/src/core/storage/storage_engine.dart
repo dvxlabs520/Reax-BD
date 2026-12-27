@@ -33,6 +33,9 @@ final class KeyValue {
   final Uint8List value;
 }
 
+/// A range of keys: [start] inclusive, [end] exclusive.
+typedef KeyRange = ({Uint8List start, Uint8List end});
+
 /// Point-in-time counters describing engine state.
 final class StorageStats {
   /// Creates a stats snapshot.
@@ -100,6 +103,14 @@ abstract interface class StorageEngine {
     int? limit,
     bool reverse = false,
   });
+
+  /// Yields the live entries of every range of [ranges], one range after the
+  /// other, each in ascending key order.
+  ///
+  /// Unlike one [scan] per range, all of them show the same moment: the one
+  /// when the stream starts being listened to. An entry moved from one range
+  /// to another meanwhile is therefore never missed.
+  Stream<KeyValue> scanRanges(List<KeyRange> ranges);
 
   /// Persists the active memtable to disk and checkpoints the WAL.
   Future<void> flush();

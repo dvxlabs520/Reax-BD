@@ -500,15 +500,9 @@ final class IndexManager {
 
     final Set<String> seen = <String>{};
 
-    Stream<List<String>> scanRange(
-      Uint8List startKey,
-      Uint8List? endKey,
-    ) async* {
+    Stream<List<String>> idsOf(Stream<KeyValue> postings) async* {
       List<String> chunk = <String>[];
-      await for (final KeyValue pair in _storage.scan(
-        startKey: startKey,
-        endKey: endKey,
-      )) {
+      await for (final KeyValue pair in postings) {
         final String id = IndexKeyCodec.docIdFromEntryKey(definition, pair.key);
         if (!seen.add(id)) continue;
         chunk.add(id);
@@ -521,32 +515,38 @@ final class IndexManager {
     }
 
     // All postings whose leading components equal [values] exactly.
-    Stream<List<String>> scanEquality(List<dynamic> values) {
+    KeyRange equality(List<dynamic> values) {
       final Uint8List b = base(values);
       if (values.length == definition.fields.length) {
         // Next byte is the doc id tag 0x01.
-        return scanRange(
-          IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag),
-          IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag + 1),
+        return (
+          start: IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag),
+          end: IndexKeyCodec.withSuffix(b, IndexValueCodec.docIdTag + 1),
         );
       }
       // Next byte is a value tag; excludes 0xFF string continuations.
-      return scanRange(
-        IndexKeyCodec.withSuffix(b, IndexValueCodec.tagNull),
-        IndexKeyCodec.withSuffix(b, IndexValueCodec.valueTagUpperBound),
+      return (
+        start: IndexKeyCodec.withSuffix(b, IndexValueCodec.tagNull),
+        end: IndexKeyCodec.withSuffix(b, IndexValueCodec.valueTagUpperBound),
       );
     }
 
     if (plan.inValues != null) {
-      for (final dynamic value in plan.inValues!) {
-        yield* scanEquality([...plan.eqValues, value]);
-      }
+      // One snapshot for all the values: a document that moves from one to
+      // another meanwhile is found under the one it had.
+      yield* idsOf(
+        _storage.scanRanges(<KeyRange>[
+          for (final dynamic value in plan.inValues!)
+            equality([...plan.eqValues, value]),
+        ]),
+      );
       return;
     }
 
     final _RangeBounds? range = plan.range;
     if (range == null) {
-      yield* scanEquality(plan.eqValues);
+      final KeyRange all = equality(plan.eqValues);
+      yield* idsOf(_storage.scan(startKey: all.start, endKey: all.end));
       return;
     }
 
@@ -578,7 +578,7 @@ final class IndexManager {
             )
           : withValue;
     }
-    yield* scanRange(startKey, endKey);
+    yield* idsOf(_storage.scan(startKey: startKey, endKey: endKey));
   }
 }
 

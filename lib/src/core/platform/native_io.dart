@@ -137,14 +137,34 @@ final class NativeIo {
   /// another open of the same directory in this isolate), [lockUnopenable]
   /// when the file cannot be opened, or [lockUnsupported] when the file
   /// system does not support `flock`.
-  int tryLockExclusive(String path) {
+  ///
+  /// `errno` is read by a second native call, and the Dart VM may make system
+  /// calls of its own in between, so a value that is neither "busy" nor "not
+  /// supported" says nothing. The lock is then tried again, and in the end
+  /// decided by whether an unlock works, which it does exactly where `flock`
+  /// is supported. Taking a busy lock for an unsupported one would let two
+  /// isolates write one database. [readErrno] replaces `errno` in tests.
+  int tryLockExclusive(String path, {int Function()? readErrno}) {
     final int fd = _openPath(path, _oRdwr);
     if (fd < 0) return lockUnopenable;
-    if (_flock(fd, _lockEx | _lockNb) == 0) return fd;
-    final int errno = _lastErrno;
+    for (int attempt = 0; attempt < 5; attempt++) {
+      if (_flock(fd, _lockEx | _lockNb) == 0) return fd;
+      final int errno = readErrno == null ? _lastErrno : readErrno();
+      if (errno == _eWouldBlock) {
+        _close(fd);
+        return lockBusy;
+      }
+      if (_unsupportedErrnos.contains(errno)) break;
+    }
+    final bool supported = _flock(fd, _lockUn) == 0;
     _close(fd);
-    return errno == _eWouldBlock ? lockBusy : lockUnsupported;
+    return supported ? lockBusy : lockUnsupported;
   }
+
+  /// `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `ENOLCK` and `EINVAL`.
+  static final Set<int> _unsupportedErrnos = Platform.isMacOS || Platform.isIOS
+      ? const <int>{45, 102, 78, 77, 22}
+      : const <int>{95, 38, 37, 22};
 
   /// Releases the lock taken by [tryLockExclusive] and closes [fd].
   void unlock(int fd) {

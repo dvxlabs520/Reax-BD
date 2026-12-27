@@ -322,6 +322,70 @@ void main() {
     NativeIo.instance!.chmod(lock.path, 0x180);
     await (await ReaxDB.open(path: at('db'))).close();
   }, testOn: 'mac-os || linux');
+
+  test('scanRanges shows one moment and releases its tables', () async {
+    final LsmStorageEngine engine = await LsmStorageEngine.open(
+      directory: at('ranges'),
+    );
+    KeyRange range(String name) => (start: _b('$name:'), end: _b('$name;'));
+    for (int i = 0; i < 300; i++) {
+      await engine.put(_b('a:$i'), _b('1'));
+    }
+    await engine.put(_b('b:x'), _b('1'));
+    await engine.flush();
+    await engine.put(_b('b:y'), _b('1'));
+
+    final List<String> keys = <String>[];
+    await for (final KeyValue pair in engine.scanRanges(<KeyRange>[
+      range('a'),
+      range('b'),
+    ])) {
+      keys.add(utf8.decode(pair.key));
+      if (keys.length == 1) {
+        await engine.writeBatch(<WriteOp>[
+          WriteOp.delete(_b('b:x')),
+          WriteOp.delete(_b('b:y')),
+          WriteOp.put(_b('b:z'), _b('1')),
+        ]);
+        await engine.flush();
+        await engine.compact();
+      }
+    }
+    expect(keys, hasLength(302));
+    expect(keys.skip(300), <String>['b:x', 'b:y']);
+
+    // Stopped early, and never listened to.
+    await engine.scanRanges(<KeyRange>[range('a'), range('b')]).first;
+    engine.scanRanges(<KeyRange>[range('a')]);
+    await engine.put(_b('a:0'), _b('2'));
+    await engine.flush();
+    await engine.compact();
+    // Replaced tables are deleted once no read uses them.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final Iterable<FileSystemEntity> files = Directory(at('ranges'))
+        .listSync(recursive: true)
+        .where((FileSystemEntity e) => e.path.endsWith('.sst'));
+    expect(files, hasLength(engine.stats.sstableCount));
+    await engine.close();
+  });
+
+  test('a busy lock is reported whatever errno reads', () async {
+    final NativeIo io = NativeIo.instance!;
+    final File file = File(at('lock'))..createSync();
+    final int holder = io.tryLockExclusive(file.path);
+    expect(holder, isNonNegative);
+    expect(io.tryLockExclusive(file.path), NativeIo.lockBusy);
+    for (final int errno in <int>[-1, 0, 2, 4]) {
+      expect(
+        io.tryLockExclusive(file.path, readErrno: () => errno),
+        NativeIo.lockBusy,
+      );
+    }
+    io.unlock(holder);
+    final int again = io.tryLockExclusive(file.path);
+    expect(again, isNonNegative);
+    io.unlock(again);
+  }, testOn: 'mac-os || linux');
 }
 
 Future<bool> _canOpen(File file) async {
