@@ -1,5 +1,6 @@
 /// Unit tests for the ReaxDB 1.x readers, run against files written by the
 /// real 1.4.1 engine (see [LegacyFixtures]).
+@TestOn('vm')
 library;
 
 import 'dart:convert';

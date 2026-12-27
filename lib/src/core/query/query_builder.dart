@@ -617,7 +617,8 @@ class QueryBuilder {
   }
 }
 
-const int _maxInt = 0x7FFFFFFFFFFFFFFF;
+/// The largest integer every platform counts to exactly (2^53 - 1).
+const int _maxInt = 9007199254740991;
 
 final class _JoinSpec {
   const _JoinSpec(this.collection, this.localField, this.foreignField);

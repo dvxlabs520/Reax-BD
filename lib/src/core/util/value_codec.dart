@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../errors/exceptions.dart';
+import 'int64.dart';
 import 'utf8.dart';
 
 /// Self-describing binary encoding for user values.
@@ -70,10 +71,9 @@ abstract final class ValueCodec {
           ? _tagged(tagJson, utf8.encode(jsonEncode(value)))
           : _tagged(tagString, utf8.encode(value));
     }
-    if (value is int) {
-      final ByteData data = ByteData(9)
-        ..setUint8(0, tagInt)
-        ..setInt64(1, value, Endian.little);
+    if (value is int && fitsInt64(value)) {
+      final ByteData data = ByteData(9)..setUint8(0, tagInt);
+      setInt64Little(data, 1, value);
       return data.buffer.asUint8List();
     }
     if (value is double) {
@@ -130,7 +130,7 @@ abstract final class ValueCodec {
         }
       case tagInt:
         _requireLength(bytes, 9, 'int');
-        return ByteData.sublistView(bytes, 1, 9).getInt64(0, Endian.little);
+        return getInt64Little(ByteData.sublistView(bytes, 1, 9), 0);
       case tagDouble:
         _requireLength(bytes, 9, 'double');
         return ByteData.sublistView(bytes, 1, 9).getFloat64(0, Endian.little);
@@ -221,11 +221,11 @@ abstract final class RecordEnvelope {
     out[0] = formatVersion;
     out[1] = expiresAt == null ? 0 : flagHasExpiry;
     if (expiresAt != null) {
-      ByteData.sublistView(
-        out,
-        2,
-        10,
-      ).setInt64(0, expiresAt.millisecondsSinceEpoch, Endian.little);
+      setInt64Little(
+        ByteData.sublistView(out, 2, 10),
+        0,
+        expiresAt.millisecondsSinceEpoch,
+      );
     }
     out.setRange(headerLength, out.length, payload);
     return out;
@@ -257,7 +257,7 @@ abstract final class RecordEnvelope {
   static DateTime? _expiry(Uint8List bytes) {
     if (bytes[1] & flagHasExpiry == 0) return null;
     return DateTime.fromMillisecondsSinceEpoch(
-      ByteData.sublistView(bytes, 2, 10).getInt64(0, Endian.little),
+      getInt64Little(ByteData.sublistView(bytes, 2, 10), 0),
     );
   }
 

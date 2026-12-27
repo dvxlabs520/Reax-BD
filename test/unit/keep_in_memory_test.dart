@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -8,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:reaxdb_dart/src/core/cache/memory_store.dart';
 import 'package:test/test.dart';
+
+import '../support/io.dart';
 
 void main() {
   late Directory root;
@@ -85,7 +86,14 @@ void main() {
       for (final String key in values.keys) {
         final Object? fromMemory = await memory.get<Object>(key);
         final Object? fromDisk = await disk.get<Object>(key);
-        expect(fromMemory.runtimeType, fromDisk.runtimeType, reason: key);
+        // In a browser jsonDecode has a map class of its own.
+        if (fromDisk is! Map) {
+          expect(fromMemory.runtimeType, fromDisk.runtimeType, reason: key);
+        }
+        expect(
+          fromMemory is Map<String, dynamic>,
+          fromDisk is Map<String, dynamic>,
+        );
         expect(fromMemory, fromDisk, reason: key);
       }
     });

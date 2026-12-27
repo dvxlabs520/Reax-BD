@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
 
+import '../support/io.dart';
 import '../support/temp_dir.dart';
 
 Stream<MapEntry<String, Object?>> source(Map<String, Object?> entries) =>

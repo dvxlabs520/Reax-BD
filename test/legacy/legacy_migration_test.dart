@@ -4,6 +4,7 @@
 /// The ground truth of every "did the data survive" assertion is what 1.x
 /// itself reads back from the same files (recorded by [LegacyFixtures]), not
 /// what this test thinks 1.x should have stored.
+@TestOn('vm')
 library;
 
 import 'dart:convert';

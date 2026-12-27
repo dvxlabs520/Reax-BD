@@ -11,7 +11,8 @@ int reference(Object? a, Object? b) {
     IndexValueCodec.encodeValue(b),
   );
   if (encoded != 0) return encoded.sign;
-  if (a is int && b is int) return a.compareTo(b).sign;
+  // `==` first: in JavaScript -0.0 is an int, before 0.
+  if (a is int && b is int) return a == b ? 0 : a.compareTo(b).sign;
   if (a is num && b is num) {
     final double d = (a is double ? a : b) as double;
     if (a is double && b is double) return 0;
@@ -89,7 +90,7 @@ void main() {
       compareValues(double.nan, double.infinity).sign,
       reference(double.nan, double.infinity),
     );
-  });
+  }, testOn: 'vm');
 
   test('extractFieldValue reads plain and dotted paths', () {
     final Map<String, dynamic> doc = <String, dynamic>{

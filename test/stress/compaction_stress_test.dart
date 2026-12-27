@@ -5,6 +5,7 @@
 /// live ones, the overwritten ones and the deleted ones - after a full close
 /// and reopen.
 @Timeout(Duration(minutes: 5))
+@TestOn('vm')
 library;
 
 import 'dart:convert';

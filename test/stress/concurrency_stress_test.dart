@@ -7,6 +7,7 @@
 /// genuinely nondeterministic the assertion is an invariant, not an exact
 /// value.
 @Timeout(Duration(minutes: 3))
+@TestOn('vm')
 library;
 
 import 'dart:async';

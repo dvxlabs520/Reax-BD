@@ -285,7 +285,8 @@ final class ReaxDB {
     )
     String? encryptionKey,
   }) {
-    if (background || debugOpenInBackground) {
+    // A browser has no isolates: the engine runs in the page.
+    if ((background || debugOpenInBackground) && databaseHost.hasIsolates) {
       return _BackgroundReaxDB.open(
         _BackgroundOptions(
           path: path,
@@ -2139,6 +2140,30 @@ final class ReaxDB {
     );
   }
 
+  /// Like [exportTo], but returns the archive instead of writing a file.
+  ///
+  /// This is the way to back up a database in a browser, where the app can
+  /// upload the bytes or offer them as a download. It works on every
+  /// platform and the format is the same, so an archive made on a phone can
+  /// be restored in a browser and the other way round. The whole archive is
+  /// held in memory: for a large database on a device with files, use
+  /// [exportTo].
+  Future<Uint8List> exportToBytes({
+    EncryptionConfig encryption = const EncryptionConfig.none(),
+  }) {
+    _ensureOpen();
+    return _track(
+      () => _guardIo(
+        _path,
+        () => _ioMutex.run(() async {
+          final MemoryArchive archive = MemoryArchive();
+          await _exportArchive(this, archive, encryption);
+          return archive.bytes!;
+        }),
+      ),
+    );
+  }
+
   /// Re-encrypts every value with [newEncryption] and returns the database
   /// opened with it. This instance is closed.
   ///
@@ -2274,6 +2299,43 @@ final class ReaxDB {
       overwrite: overwrite,
     ),
   );
+
+  /// Like [importFrom], but restores an archive held in memory, such as one
+  /// from [exportToBytes].
+  static Future<ReaxDB> importFromBytes(
+    Uint8List archive, {
+    required String path,
+    EncryptionConfig encryption = const EncryptionConfig.none(),
+    EncryptionConfig? archiveEncryption,
+    SyncMode syncMode = SyncMode.full,
+    bool overwrite = false,
+  }) => _guardIo(
+    path,
+    () => _importArchive(
+      archive: MemoryArchive(archive),
+      path: path,
+      encryption: encryption,
+      archiveEncryption: archiveEncryption,
+      syncMode: syncMode,
+      overwrite: overwrite,
+    ),
+  );
+
+  /// Deletes the database at [path] with everything in it, for good.
+  ///
+  /// Returns false when there is no database there. Throws
+  /// [DatabaseLockedException] when it is open: close it first. Files in the
+  /// directory that are not ReaxDB's are kept.
+  static Future<bool> deleteDatabase(String path) => _guardIo(path, () async {
+    final String canonical = _canonicalize(path);
+    if (_instances.containsKey(canonical)) {
+      throw DatabaseLockedException(
+        'Database at "$canonical" is open. Close it before deleting it.',
+        path: canonical,
+      );
+    }
+    return databaseHost.deleteDatabase(path);
+  });
 
   // -- lifecycle ----------------------------------------------------------
 

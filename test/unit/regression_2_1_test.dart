@@ -2,17 +2,16 @@
 ///
 /// Each group reproduces a failure found by the 2.0 audit; every test fails
 /// on 2.0.0 and passes now.
-@TestOn('vm')
 library;
 
 import 'dart:async';
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
+
+import '../support/io.dart';
 
 void main() {
   late Directory root;
@@ -223,7 +222,7 @@ void main() {
       expect(await values(db.query('n').whereLessThan('v', big + 1)), <Object?>[
         big,
       ]);
-    });
+    }, testOn: 'vm');
 
     test('-0.0 equals 0', () async {
       final ReaxDB db = await open('negzero');
@@ -284,7 +283,7 @@ void main() {
         return 'opened';
       });
       expect(after, 'opened');
-    });
+    }, testOn: 'vm');
 
     test('a symlinked path to an open database is refused', () async {
       if (Platform.isWindows) return;
@@ -297,7 +296,7 @@ void main() {
         throwsA(isA<DatabaseLockedException>()),
       );
       await db.close();
-    });
+    }, testOn: 'vm');
 
     test(
       'the lock file records the process id',
@@ -314,6 +313,7 @@ void main() {
           ? 'Windows file locks are mandatory: another handle cannot read the '
                 'lock file while the database holds it'
           : false,
+      testOn: 'vm',
     );
   });
 
@@ -324,7 +324,7 @@ void main() {
       ReaxDB.open(path: p.join(blocker.path, 'db')),
       throwsA(isA<StorageException>()),
     );
-  });
+  }, testOn: 'vm');
 
   group('wrong encryption key', () {
     test('a wrong passphrase is refused at open', () async {
@@ -395,8 +395,8 @@ void main() {
     test('plaintext round trip keeps values, TTL and indexes', () async {
       final ReaxDB db = await seeded('src_plain');
       final String archive = p.join(root.path, 'plain.rxdb');
-      expect(await db.exportTo(archive), 1201);
-      final ReaxDB restored = await ReaxDB.importFrom(
+      expect(await exportArchive(db, archive), 1201);
+      final ReaxDB restored = await importArchive(
         archivePath: archive,
         path: p.join(root.path, 'restored_plain'),
       );
@@ -412,11 +412,11 @@ void main() {
         passphrase: 'backup secret',
         iterations: 1000,
       );
-      await db.exportTo(archive, encryption: archiveKey);
-      final Uint8List bytes = await File(archive).readAsBytes();
+      await exportArchive(db, archive, encryption: archiveKey);
+      final Uint8List bytes = await readArchive(archive);
       expect(String.fromCharCodes(bytes).contains('u:1'), isFalse);
       await expectLater(
-        ReaxDB.importFrom(
+        importArchive(
           archivePath: archive,
           path: p.join(root.path, 'restored_wrong'),
           archiveEncryption: EncryptionConfig.aes256FromPassphrase(
@@ -426,11 +426,8 @@ void main() {
         ),
         throwsA(isA<EncryptionException>()),
       );
-      expect(
-        Directory(p.join(root.path, 'restored_wrong')).existsSync(),
-        isFalse,
-      );
-      final ReaxDB restored = await ReaxDB.importFrom(
+      expect(await somethingAt(p.join(root.path, 'restored_wrong')), isFalse);
+      final ReaxDB restored = await importArchive(
         archivePath: archive,
         path: p.join(root.path, 'restored_enc'),
         archiveEncryption: archiveKey,
@@ -445,12 +442,12 @@ void main() {
       () async {
         final ReaxDB db = await seeded('src_overwrite');
         final String archive = p.join(root.path, 'ow.rxdb');
-        await db.exportTo(archive);
+        await exportArchive(db, archive);
         final Directory photos = Directory(p.join(root.path, 'photos'));
         await photos.create();
         await File(p.join(photos.path, 'cat.jpg')).writeAsString('meow');
         await expectLater(
-          ReaxDB.importFrom(
+          importArchive(
             archivePath: archive,
             path: photos.path,
             overwrite: true,
@@ -459,22 +456,23 @@ void main() {
         );
         expect(File(p.join(photos.path, 'cat.jpg')).existsSync(), isTrue);
       },
+      testOn: 'vm',
     );
 
     test('overwrite replaces a closed ReaxDB database', () async {
       final ReaxDB db = await seeded('src_replace');
       final String archive = p.join(root.path, 'rep.rxdb');
-      await db.exportTo(archive);
+      await exportArchive(db, archive);
       final String target = p.join(root.path, 'old_db');
       final ReaxDB old = await ReaxDB.open(path: target);
       await old.put('stale', true);
       await expectLater(
-        ReaxDB.importFrom(archivePath: archive, path: target, overwrite: true),
+        importArchive(archivePath: archive, path: target, overwrite: true),
         throwsA(isA<DatabaseLockedException>()),
         reason: 'the target is still open',
       );
       await old.close();
-      final ReaxDB restored = await ReaxDB.importFrom(
+      final ReaxDB restored = await importArchive(
         archivePath: archive,
         path: target,
         overwrite: true,
@@ -486,21 +484,18 @@ void main() {
     test('a damaged archive is refused before anything is written', () async {
       final ReaxDB db = await seeded('src_damaged');
       final String archive = p.join(root.path, 'damaged.rxdb');
-      await db.exportTo(archive);
-      final Uint8List bytes = await File(archive).readAsBytes();
+      await exportArchive(db, archive);
+      final Uint8List bytes = await readArchive(archive);
       bytes[bytes.length ~/ 2] ^= 0xFF;
-      await File(archive).writeAsBytes(bytes);
+      await writeArchive(archive, bytes);
       await expectLater(
-        ReaxDB.importFrom(
+        importArchive(
           archivePath: archive,
           path: p.join(root.path, 'restored_damaged'),
         ),
         throwsA(isA<CorruptionException>()),
       );
-      expect(
-        Directory(p.join(root.path, 'restored_damaged')).existsSync(),
-        isFalse,
-      );
+      expect(await somethingAt(p.join(root.path, 'restored_damaged')), isFalse);
     });
   });
 

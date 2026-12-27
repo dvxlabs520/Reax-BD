@@ -1,7 +1,7 @@
-import 'dart:io';
-
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
+
+import 'support/io.dart';
 
 void main() {
   late Directory root;

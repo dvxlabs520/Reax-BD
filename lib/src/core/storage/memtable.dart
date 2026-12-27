@@ -53,6 +53,17 @@ final class MemTable {
     _set(ByteKey(key), const MemTableValue.tombstone());
   }
 
+  /// Removes the slot of [key], leaving no tombstone, for a table with
+  /// nothing older underneath it.
+  void remove(Uint8List key) {
+    final ByteKey wrapped = ByteKey(key);
+    final MemTableValue? old = _entries[wrapped];
+    if (old == null) return;
+    if (_cursors.isNotEmpty) _detachCursors();
+    _entries.remove(wrapped);
+    _sizeBytes -= _slotSize(wrapped, old);
+  }
+
   void _set(ByteKey key, MemTableValue slot) {
     if (_cursors.isNotEmpty) _detachCursors();
     final old = _entries[key];

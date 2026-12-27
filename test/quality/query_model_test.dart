@@ -7,15 +7,15 @@
 /// Every run uses the same seeds. To search further:
 ///
 ///     REAXDB_SEED=5000 REAXDB_RUNS=200 dart test test/quality/query_model_test.dart
-@TestOn('vm')
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
+
+import '../support/io.dart';
 
 typedef _Json = Map<String, dynamic>;
 typedef _Condition = (String field, QueryOperator operator, Object? value);
@@ -60,7 +60,8 @@ int _compareBytes(List<int> a, List<int> b) {
 }
 
 int _compareNumbers(num a, num b) {
-  if (a is int && b is int) return a.compareTo(b);
+  // `==` first: in JavaScript -0.0 is an int, before 0.
+  if (a is int && b is int) return a == b ? 0 : a.compareTo(b);
   bool isWhole(num n) => n.abs() < 1e18 && n == n.truncateToDouble();
   if (isWhole(a) && isWhole(b)) return a.toInt().compareTo(b.toInt());
   final double x = a.toDouble();

@@ -2,6 +2,7 @@
 /// must leave the 1.x source untouched and nothing half-built behind, every
 /// interrupted state must be resolved by [LegacyMigration.recoverInterrupted],
 /// and migration warnings must never contain raw keys.
+@TestOn('vm')
 library;
 
 import 'dart:convert';

@@ -652,6 +652,14 @@ final class _BackgroundReaxDB extends ReaxDB {
   }
 
   @override
+  Future<Uint8List> exportToBytes({
+    EncryptionConfig encryption = const EncryptionConfig.none(),
+  }) async {
+    _ensureOpen();
+    return await _client.call(_opExportBytes, encryption) as Uint8List;
+  }
+
+  @override
   Future<ReaxDB> rekey(EncryptionConfig newEncryption) async {
     _ensureOpen();
     _closing = true;
@@ -1578,6 +1586,9 @@ Future<Object?> _opInfo(_EngineHost host, List<Object?> m) => host.db.info();
 
 Future<Object?> _opExport(_EngineHost host, List<Object?> m) =>
     host.db.exportTo(m[2]! as String, encryption: m[3]! as EncryptionConfig);
+
+Future<Object?> _opExportBytes(_EngineHost host, List<Object?> m) =>
+    host.db.exportToBytes(encryption: m[2]! as EncryptionConfig);
 
 Future<Object?> _opScanOpen(_EngineHost host, List<Object?> m) {
   final List<Object?> r = m[2]! as List<Object?>;

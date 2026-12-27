@@ -4,6 +4,7 @@
 /// `expiresAt` already in the past is expired deterministically, which makes
 /// the assertions exact instead of timing-dependent.
 @Timeout(Duration(minutes: 3))
+@TestOn('vm')
 library;
 
 import 'dart:io';

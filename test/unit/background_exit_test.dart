@@ -1,5 +1,6 @@
 // Runs a separate Dart process, which takes a while to compile on CI.
 @Timeout(Duration(minutes: 2))
+@TestOn('vm')
 library;
 
 import 'dart:io';

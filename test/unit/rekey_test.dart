@@ -1,20 +1,14 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:test/test.dart';
 
+import '../support/io.dart';
 import '../support/temp_dir.dart';
 
 Uint8List key(int seed) =>
     Uint8List.fromList(List<int>.generate(32, (int i) => (i * 7 + seed) % 256));
-
-List<String> rawBytesOf(String dir) => <String>[
-  for (final FileSystemEntity e in Directory(dir).listSync(recursive: true))
-    if (e is File) latin1.decode(e.readAsBytesSync()),
-];
 
 void main() {
   late Directory root;
@@ -69,16 +63,8 @@ void main() {
 
     // The value is no longer readable in the files, and nothing was left
     // next to the database.
-    expect(
-      rawBytesOf(path).any((String s) => s.contains('find-me-in-the-files')),
-      isFalse,
-    );
-    expect(
-      Directory(
-        root.path,
-      ).listSync().map((FileSystemEntity e) => p.basename(e.path)),
-      <String>['db'],
-    );
+    expect((await storedText(path)).contains('find-me-in-the-files'), isFalse);
+    expect(await namesIn(root), <String>['db']);
 
     await expectLater(
       ReaxDB.open(path: path, schemaVersion: 3),
@@ -116,10 +102,7 @@ void main() {
     db = await db.rekey(const EncryptionConfig.none());
     await expectContent(db);
     await db.close();
-    expect(
-      rawBytesOf(path).any((String s) => s.contains('find-me-in-the-files')),
-      isTrue,
-    );
+    expect((await storedText(path)).contains('find-me-in-the-files'), isTrue);
   });
 
   test('changePassphrase', () async {
@@ -182,7 +165,7 @@ void main() {
       expect(await db.get<String>('k'), 'new');
       expect(Directory('$path.replaced-1').existsSync(), isFalse);
       expect(File(p.join(path, 'RESTORE_COMPLETE')).existsSync(), isFalse);
-    });
+    }, testOn: 'vm');
 
     test('is undone when the restored copy is incomplete', () async {
       await makeDatabase(path, 'old');
@@ -194,7 +177,7 @@ void main() {
       expect(await db.get<String>('k'), 'old');
       // An incomplete staging copy may belong to a restore still running.
       expect(Directory(staging).existsSync(), isTrue);
-    });
+    }, testOn: 'vm');
 
     test('leftovers of a finished swap are cleaned up', () async {
       await makeDatabase(path, 'current');
@@ -202,7 +185,7 @@ void main() {
       final ReaxDB db = await ReaxDB.open(path: path);
       expect(await db.get<String>('k'), 'current');
       expect(Directory('$path.replaced-1').existsSync(), isFalse);
-    });
+    }, testOn: 'vm');
 
     test('a database with no leftovers is untouched', () async {
       await makeDatabase(path, 'only');
