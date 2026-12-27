@@ -22,6 +22,7 @@ import '../errors/exceptions.dart';
 import '../platform/native_io.dart';
 import '../storage/io_faults.dart';
 import '../storage/sync_mode.dart';
+import '../util/byte_writer.dart';
 import '../util/record_codec.dart';
 import '../util/varint.dart';
 
@@ -142,31 +143,53 @@ final class WalEntry {
 
   /// Encodes this entry as a record payload (framing is added by the log).
   Uint8List encode() {
-    final out = BytesBuilder(copy: false);
-    out.addByte(type.index);
-    final fixed = ByteData(16)
-      ..setUint64(0, sequenceNumber, Endian.little)
-      ..setUint64(8, timestampMs, Endian.little);
-    out.add(fixed.buffer.asUint8List());
+    final out = ByteWriter(_encodedLength);
+    _writeTo(out, sequenceNumber);
+    return out.takeBytes();
+  }
+
+  int get _encodedLength {
+    final key = this.key;
+    final value = this.value;
+    var length = 18;
+    if (transactionId != null) length += 8;
+    if (key != null) length += Varint.sizeOf(key.length) + key.length;
+    if (value != null) length += Varint.sizeOf(value.length) + value.length;
+    return length;
+  }
+
+  void _writeTo(ByteWriter out, int sequence) {
+    final key = this.key;
+    final value = this.value;
+    final transactionId = this.transactionId;
     var flags = 0;
     if (key != null) flags |= _flagHasKey;
     if (value != null) flags |= _flagHasValue;
     if (transactionId != null) flags |= _flagHasTx;
-    out.addByte(flags);
-    if (transactionId != null) {
-      final tx = ByteData(8)..setUint64(0, transactionId!, Endian.little);
-      out.add(tx.buffer.asUint8List());
-    }
+    out
+      ..addByte(type.index)
+      ..addInt64(sequence)
+      ..addInt64(timestampMs)
+      ..addByte(flags);
+    if (transactionId != null) out.addInt64(transactionId);
     if (key != null) {
-      Varint.write(out, key!.length);
-      out.add(key!);
+      out
+        ..addVarint(key.length)
+        ..add(key);
     }
     if (value != null) {
-      Varint.write(out, value!.length);
-      out.add(value!);
+      out
+        ..addVarint(value.length)
+        ..add(value);
     }
-    return out.takeBytes();
   }
+
+  /// Appends this entry to [out] as a framed record numbered [sequence].
+  void _writeFrame(ByteWriter out, int sequence) => RecordCodec.writeFrame(
+    out,
+    _encodedLength,
+    (out) => _writeTo(out, sequence),
+  );
 
   /// Decodes an entry from a record [payload].
   ///
@@ -867,10 +890,14 @@ final class WriteAheadLog {
     if (entries.isEmpty) return Future<int>.value(0);
     return _synchronized(() async {
       _ensureOpen();
-      final buf = BytesBuilder(copy: false);
+      var room = 0;
+      for (final e in entries) {
+        room += 4 + Varint.maxBytes + e._encodedLength;
+      }
+      final buf = ByteWriter(room);
       var seq = _lastSequence;
       for (final e in entries) {
-        RecordCodec.writeRecord(buf, e._withSequence(++seq).encode());
+        e._writeFrame(buf, ++seq);
       }
       final bytes = buf.takeBytes();
       if (syncMode == SyncMode.none &&

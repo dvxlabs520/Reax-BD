@@ -18,7 +18,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../errors/exceptions.dart';
+import 'byte_writer.dart';
 import 'int64.dart';
+import 'json_writer.dart';
 import 'utf8.dart';
 
 /// Self-describing binary encoding for user values.
@@ -220,6 +222,11 @@ abstract final class RecordEnvelope {
 
   /// Wraps [value] in an envelope, optionally expiring at [expiresAt].
   static Uint8List encode(Object? value, {DateTime? expiresAt}) {
+    if (value is Map ||
+        (value is List && value is! Uint8List && value is! List<int>)) {
+      final Uint8List? json = _encodeJson(value, expiresAt);
+      if (json != null) return json;
+    }
     final Uint8List payload = ValueCodec.encode(value);
     final int headerLength = expiresAt == null ? 2 : 10;
     final Uint8List out = Uint8List(headerLength + payload.length);
@@ -234,6 +241,28 @@ abstract final class RecordEnvelope {
     }
     out.setRange(headerLength, out.length, payload);
     return out;
+  }
+
+  /// A buffer to encode into, kept for the next value. Null while in use.
+  static ByteWriter? _scratch;
+
+  /// Larger buffers are not kept.
+  static const int _maxScratch = 64 * 1024;
+
+  /// The envelope of a map or list in one go, or null when it holds
+  /// something only `jsonEncode` can deal with.
+  static Uint8List? _encodeJson(Object? value, DateTime? expiresAt) {
+    final ByteWriter out = _scratch ?? ByteWriter(1024);
+    _scratch = null;
+    out
+      ..length = 0
+      ..addByte(formatVersion)
+      ..addByte(expiresAt == null ? 0 : flagHasExpiry);
+    if (expiresAt != null) out.addInt64(expiresAt.millisecondsSinceEpoch);
+    out.addByte(ValueCodec.tagJson);
+    final Uint8List? encoded = writeJson(out, value) ? out.toBytes() : null;
+    if (out.buffer.length <= _maxScratch) _scratch = out;
+    return encoded;
   }
 
   /// Decodes an envelope produced by [encode].

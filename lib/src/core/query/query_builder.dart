@@ -5,12 +5,12 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../../domain/entities/database_entity.dart';
-import '../cache/memory_store.dart' show copyValue;
 import '../errors/exceptions.dart';
 import '../indexing/index_manager.dart';
 import '../indexing/secondary_index.dart';
 import '../streams/reactive_stream.dart' show HubObserver;
 import '../util/code_point_order.dart';
+import '../util/copy_on_write.dart';
 import 'aggregation.dart';
 import 'document_store.dart';
 
@@ -279,15 +279,44 @@ class QueryBuilder {
       return await runner(_spec(), QueryTerminal.find, null)
           as List<Map<String, dynamic>>;
     }
-    final List<DocumentRecord> records = await _findRecords();
-    final List<Map<String, dynamic>> results = [
-      for (final DocumentRecord record in records) _output(record.document),
-    ];
+    final List<Map<String, dynamic>> results = _orderByField == null
+        ? await _findInOrder()
+        : <Map<String, dynamic>>[
+            for (final DocumentRecord record in await _findRecords())
+              _output(record.document),
+          ];
     if (_joins.isNotEmpty) {
       await _applyJoins(results);
     }
     return results;
   }
+
+  /// The results of a query without `orderBy`, before the joins: the matches
+  /// as they come, without a list of all of them first.
+  Future<List<Map<String, dynamic>>> _findInOrder() async {
+    final int skip = _offsetValue ?? 0;
+    final int? limit = _limitValue;
+    final List<Map<String, dynamic>> results = <Map<String, dynamic>>[];
+    int seen = 0;
+    bool add(Map<String, dynamic> document) {
+      if (limit == 0) return false;
+      if (seen++ >= skip) results.add(_output(document));
+      return limit == null || results.length < limit;
+    }
+
+    await _forEachMatching(
+      (DocumentRecord record) => add(record.document),
+      visitDocument: add,
+      expected: _stopAfter(limit, skip),
+    );
+    return results;
+  }
+
+  /// How many matches decide the results of a query without `orderBy`, or
+  /// null for all of them. Null as well when the sum overflows: such a limit
+  /// limits nothing.
+  static int? _stopAfter(int? limit, int offset) =>
+      limit != null && limit <= _maxInt - offset ? offset + limit : null;
 
   /// Streams the results of [find]: once when listened to, and again after
   /// every change that can affect them.
@@ -397,7 +426,7 @@ class QueryBuilder {
     await _forEachMatching((DocumentRecord _) {
       matched++;
       return true;
-    });
+    }, anyOrder: true);
     return _applyWindowToCount(matched);
   }
 
@@ -550,11 +579,11 @@ class QueryBuilder {
     _textSearchField = spec._textSearchField;
   }
 
-  /// [document] as it may be handed to a caller: a copy when the store
-  /// shares its stored objects.
+  /// [document] as it may be handed to a caller, who may change it: the
+  /// stored object stays as it is when the store shares it.
   Map<String, dynamic> _output(Map<String, dynamic> document) =>
       _store.sharesDocuments
-      ? copyValue(document) as Map<String, dynamic>
+      ? shareValue(document) as Map<String, dynamic>
       : document;
 
   int _applyWindowToCount(int matched) {
@@ -565,18 +594,31 @@ class QueryBuilder {
         : (afterOffset > limitValue ? limitValue : afterOffset);
   }
 
+  /// How many documents in memory can be gone through in the time it takes to
+  /// reach one of them through an index.
+  static const int _scansPerIndexRead = 200;
+
   /// Calls [visit] with every matching record (unordered, no offset/limit
   /// applied) until it returns false.
   ///
   /// On the index path candidates are consumed lazily and loaded in chunks,
   /// so a caller that stops early (a `limit` without `orderBy`, `findOne`)
-  /// also stops the index scan; [expected] is how many matches it needs. A store that can hand its documents over
-  /// synchronously (a database that keeps every value in memory) is read
-  /// without an await per document.
+  /// also stops the index scan; [expected] is how many matches it needs. A
+  /// store that can hand its documents over synchronously (a database that
+  /// keeps every value in memory) is read without an await per document.
+  ///
+  /// The order is always the same for the same query and data, unless
+  /// [anyOrder] says that it does not matter.
+  ///
+  /// [visitDocument], when given, does the same as [visit] for a caller that
+  /// only needs the documents. It is used where that is faster.
   Future<void> _forEachMatching(
     bool Function(DocumentRecord record) visit, {
+    bool Function(Map<String, dynamic> document)? visitDocument,
     int? expected,
+    bool anyOrder = false,
   }) async {
+    final bool Function(Map<String, dynamic>) matches = _matcher();
     final IndexManager? indexManager = _indexManager;
     final Stream<List<String>>? candidates =
         indexManager != null && (_conditions.isNotEmpty || _anyOf.isNotEmpty)
@@ -588,27 +630,60 @@ class QueryBuilder {
           )
         : null;
     if (candidates != null) {
-      await for (final List<String> chunk in candidates) {
-        final List<DocumentRecord> records =
-            _store.getDocumentsNow(collection, chunk) ??
-            await _store.getDocuments(collection, chunk);
-        for (final DocumentRecord record in records) {
-          if (_matches(record.document) && !visit(record)) return;
+      final int? size = expected == null ? _store.sizeNow(collection) : null;
+      if (size == null ||
+          !(anyOrder ||
+              indexManager!.readsInIdOrder(
+                collection,
+                _conditions,
+                anyOf: _anyOf,
+              ))) {
+        await for (final List<String> chunk in candidates) {
+          final List<DocumentRecord> records =
+              _store.getDocumentsNow(collection, chunk) ??
+              await _store.getDocuments(collection, chunk);
+          for (final DocumentRecord record in records) {
+            if (matches(record.document) && !visit(record)) return;
+          }
         }
+        return;
       }
-      return;
+      // Going through documents in memory is so fast that an index only
+      // helps to find a few of them. Past that many, start over without it.
+      final int few = size ~/ _scansPerIndexRead;
+      final List<List<String>> chunks = <List<String>>[];
+      int found = 0;
+      await for (final List<String> chunk in candidates) {
+        chunks.add(chunk);
+        found += chunk.length;
+        if (found > few) break;
+      }
+      if (found <= few) {
+        for (final List<String> chunk in chunks) {
+          final List<DocumentRecord> records =
+              _store.getDocumentsNow(collection, chunk) ??
+              await _store.getDocuments(collection, chunk);
+          for (final DocumentRecord record in records) {
+            if (matches(record.document) && !visit(record)) return;
+          }
+        }
+        return;
+      }
     }
-    if (_store.visitDocumentsNow(
-      collection,
-      (DocumentRecord record) => !_matches(record.document) || visit(record),
-    )) {
+    if (visitDocument != null
+        ? _store.walkDocumentsNow(
+            collection,
+            (Map<String, dynamic> document) =>
+                !matches(document) || visitDocument(document),
+          )
+        : _store.visitDocumentsNow(collection, matches, visit)) {
       return;
     }
     await for (final List<DocumentRecord> records in _store.scanDocuments(
       collection,
     )) {
       for (final DocumentRecord record in records) {
-        if (_matches(record.document) && !visit(record)) return;
+        if (matches(record.document) && !visit(record)) return;
       }
     }
   }
@@ -624,18 +699,18 @@ class QueryBuilder {
     final int effectiveOffset = _offsetValue ?? 0;
 
     final List<DocumentRecord> matched = [];
-    final bool canTerminateEarly =
-        _orderByField == null && effectiveLimit != null;
-    // Null as well when the sum overflows: such a limit limits nothing.
-    final int? stopAt =
-        canTerminateEarly && effectiveLimit <= _maxInt - effectiveOffset
-        ? effectiveOffset + effectiveLimit
+    final int? stopAt = _orderByField == null
+        ? _stopAfter(effectiveLimit, effectiveOffset)
         : null;
 
-    await _forEachMatching((DocumentRecord record) {
-      matched.add(record);
-      return stopAt == null || matched.length < stopAt;
-    }, expected: stopAt);
+    await _forEachMatching(
+      (DocumentRecord record) {
+        matched.add(record);
+        return stopAt == null || matched.length < stopAt;
+      },
+      expected: stopAt,
+      anyOrder: _orderByField != null,
+    );
 
     onMatched?.call(matched);
 
@@ -649,6 +724,66 @@ class QueryBuilder {
       end = start + effectiveLimit;
     }
     return matched.sublist(start, end);
+  }
+
+  /// [_matches], prepared for being asked about many documents.
+  bool Function(Map<String, dynamic>) _matcher() {
+    if (_anyOf.isNotEmpty || _textSearchQuery != null) return _matches;
+    final List<bool Function(Map<String, dynamic>)> tests =
+        <bool Function(Map<String, dynamic>)>[
+          for (final QueryCondition condition in _conditions)
+            _tester(condition),
+        ];
+    switch (tests) {
+      case []:
+        return (_) => true;
+      case [final bool Function(Map<String, dynamic>) only]:
+        return only;
+      default:
+        return (Map<String, dynamic> doc) {
+          for (final bool Function(Map<String, dynamic>) test in tests) {
+            if (!test(doc)) return false;
+          }
+          return true;
+        };
+    }
+  }
+
+  /// [_matchesCondition] of [condition], prepared for being asked about many
+  /// documents: the comparisons that queries make most, without the detours
+  /// that only other values need.
+  static bool Function(Map<String, dynamic>) _tester(QueryCondition condition) {
+    final String field = condition.field;
+    final Object? value = condition.value;
+    if (!field.contains('.')) {
+      if (value is String && condition.operator == QueryOperator.equals) {
+        // A string equals only the same string.
+        return (Map<String, dynamic> doc) {
+          final Object? stored = doc[field];
+          return stored is String && stored == value;
+        };
+      }
+      final bool Function(int)? test = value is int
+          ? switch (condition.operator) {
+              QueryOperator.equals => (int stored) => stored == value,
+              QueryOperator.greaterThan => (int stored) => stored > value,
+              QueryOperator.greaterThanOrEqual =>
+                (int stored) => stored >= value,
+              QueryOperator.lessThan => (int stored) => stored < value,
+              QueryOperator.lessThanOrEqual => (int stored) => stored <= value,
+              _ => null,
+            }
+          : null;
+      if (test != null) {
+        return (Map<String, dynamic> doc) {
+          final Object? stored = doc[field];
+          return stored is int
+              ? test(stored)
+              : _matchesCondition(doc, condition);
+        };
+      }
+    }
+    return (Map<String, dynamic> doc) => _matchesCondition(doc, condition);
   }
 
   bool _matches(Map<String, dynamic> doc) {
@@ -749,25 +884,35 @@ class QueryBuilder {
 
   void _sortRecords(List<DocumentRecord> records) {
     final String field = _orderByField!;
-    int byValue(DocumentRecord a, DocumentRecord b) {
-      final dynamic av = extractFieldValue(a.document, field);
-      final dynamic bv = extractFieldValue(b.document, field);
-      if (av == null || bv == null) {
-        if (av == null && bv == null) return 0;
+    // Each value is looked up once, not for every comparison.
+    final List<(Object?, DocumentRecord)> keyed = <(Object?, DocumentRecord)>[
+      for (final DocumentRecord record in records)
+        (extractFieldValue(record.document, field), record),
+    ];
+    int byValue(Object? a, Object? b) {
+      if (a is int && b is int) {
+        final int comparison = a == b ? 0 : (a < b ? -1 : 1);
+        return _orderDescending ? -comparison : comparison;
+      }
+      if (a == null || b == null) {
+        if (a == null && b == null) return 0;
         // Null placement is absolute, unaffected by descending order.
         final int nullResult = _orderNullsLast ? 1 : -1;
-        return av == null ? nullResult : -nullResult;
+        return a == null ? nullResult : -nullResult;
       }
-      final int comparison = compareValues(av, bv);
+      final int comparison = compareValues(a, b);
       return _orderDescending ? -comparison : comparison;
     }
 
     // Ties go by id, so the order is the same on every run and pages of
     // `offset`/`limit` neither repeat nor skip a document.
-    records.sort((DocumentRecord a, DocumentRecord b) {
-      final int comparison = byValue(a, b);
-      return comparison != 0 ? comparison : compareCodePoints(a.id, b.id);
+    keyed.sort(((Object?, DocumentRecord) a, (Object?, DocumentRecord) b) {
+      final int comparison = byValue(a.$1, b.$1);
+      return comparison != 0 ? comparison : compareCodePoints(a.$2.id, b.$2.id);
     });
+    for (int i = 0; i < keyed.length; i++) {
+      records[i] = keyed[i].$2;
+    }
   }
 
   /// Hash join: each joined collection is scanned once and bucketed by its
