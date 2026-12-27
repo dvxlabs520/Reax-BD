@@ -1864,6 +1864,7 @@ final class ReaxDB {
       collection: collection,
       store: _documentStore,
       indexManager: _indexes,
+      observe: _observe,
     );
   }
 
@@ -1923,6 +1924,9 @@ final class ReaxDB {
     _ensureOpen();
     return _hub.watch(text, kind: kind);
   }
+
+  /// Hands [observer] the events of this database, for live queries.
+  void Function() _observe(HubObserver observer) => _hub.observe(observer);
 
   /// Streams change events for the documents of [collection].
   Stream<DatabaseChangeEvent> watchCollection(String collection) =>

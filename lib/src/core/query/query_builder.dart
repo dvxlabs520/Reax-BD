@@ -1,10 +1,14 @@
 /// Fluent query building and execution.
 library;
 
+import 'dart:async';
+
+import '../../domain/entities/database_entity.dart';
 import '../cache/memory_store.dart' show copyValue;
 import '../errors/exceptions.dart';
 import '../indexing/index_manager.dart';
 import '../indexing/secondary_index.dart';
+import '../streams/reactive_stream.dart' show HubObserver;
 import '../util/code_point_order.dart';
 import 'aggregation.dart';
 import 'document_store.dart';
@@ -79,6 +83,7 @@ class QueryBuilder {
     required this._store,
     this._indexManager,
     this._runner,
+    this._observe,
   });
 
   /// The collection this query targets.
@@ -90,6 +95,9 @@ class QueryBuilder {
   /// Runs the terminal operations somewhere else instead: in the engine
   /// isolate of a database opened with `background: true`.
   final QueryRunner? _runner;
+
+  /// Hands change events to an observer, for [watch].
+  final void Function() Function(HubObserver observer)? _observe;
   final List<QueryCondition> _conditions = [];
   final List<_JoinSpec> _joins = [];
   int? _limitValue;
@@ -217,6 +225,74 @@ class QueryBuilder {
       await _applyJoins(results);
     }
     return results;
+  }
+
+  /// Streams the results of [find]: once when listened to, and again after
+  /// every change that can affect them.
+  ///
+  /// ```dart
+  /// final Stream<List<Map<String, dynamic>>> adults = db
+  ///     .query('users')
+  ///     .whereGreaterThanOrEqual('age', 18)
+  ///     .orderBy('name')
+  ///     .watch();
+  /// ```
+  ///
+  /// A write to a document that neither matches nor was in the results is
+  /// ignored. Several writes in a row can end up in one update, which always
+  /// shows the latest state: nothing is missed, but not every intermediate
+  /// state is seen. A document that expires leaves the results when it does.
+  /// With [join], any change to a joined collection runs the query again.
+  ///
+  /// Every listener runs the query by itself, as it was when [watch] was
+  /// called. While a listener is paused nothing runs; when it resumes it gets
+  /// the latest results. An error of the query is delivered and the stream
+  /// goes on. The stream ends when the database is closed, which includes
+  /// `rekey`.
+  ///
+  /// Each update reads the matching documents again, so an index helps here
+  /// as much as it does with [find].
+  Stream<List<Map<String, dynamic>>> watch() {
+    final void Function() Function(HubObserver)? observe = _observe;
+    if (observe == null) {
+      throw const QueryException('This query cannot be watched');
+    }
+    final QuerySpec spec = _spec();
+    return Stream<List<Map<String, dynamic>>>.multi((
+      MultiStreamController<List<Map<String, dynamic>>> controller,
+    ) {
+      final QueryBuilder query = QueryBuilder(
+        collection: collection,
+        store: _store,
+        indexManager: _indexManager,
+        runner: _runner,
+      ).._load(spec);
+      _LiveQuery(query, controller).start(observe);
+    });
+  }
+
+  /// [find], with what a live query needs to know about the results.
+  Future<WatchedDocuments> _findWatched() async {
+    final QueryRunner? runner = _runner;
+    if (runner != null) {
+      return await runner(_spec(), QueryTerminal.watch, null)
+          as WatchedDocuments;
+    }
+    final _Expiry expiry = _Expiry();
+    List<String> ids = const <String>[];
+    final List<DocumentRecord> records = await _findRecords(
+      onMatched: (List<DocumentRecord> matched) {
+        ids = <String>[for (final DocumentRecord record in matched) record.id];
+        for (final DocumentRecord record in matched) {
+          expiry.add(record.expiresAt);
+        }
+      },
+    );
+    final List<Map<String, dynamic>> results = [
+      for (final DocumentRecord record in records) _output(record.document),
+    ];
+    if (_joins.isNotEmpty) await _applyJoins(results, expiry: expiry);
+    return WatchedDocuments._(results, ids, expiry.first);
   }
 
   /// Executes the query and returns the first matching document, or null.
@@ -354,7 +430,19 @@ class QueryBuilder {
   /// This query's state as plain data, for a [QueryRunner].
   QuerySpec _spec() => QuerySpec._(
     collection: collection,
-    conditions: List<QueryCondition>.of(_conditions),
+    conditions: <QueryCondition>[
+      for (final QueryCondition condition in _conditions)
+        condition.value is List &&
+                (condition.operator == QueryOperator.inList ||
+                    condition.operator == QueryOperator.between)
+            // The caller may go on using its list.
+            ? QueryCondition(
+                field: condition.field,
+                operator: condition.operator,
+                value: List<dynamic>.of(condition.value as List<dynamic>),
+              )
+            : condition,
+    ],
     joins: List<_JoinSpec>.of(_joins),
     limit: _limitValue,
     offset: _offsetValue,
@@ -439,7 +527,13 @@ class QueryBuilder {
     }
   }
 
-  Future<List<DocumentRecord>> _findRecords({int? limitOverride}) async {
+  /// [onMatched] is called with the documents that decide the results: every
+  /// match, or the first ones up to the end of the window when the query can
+  /// stop there.
+  Future<List<DocumentRecord>> _findRecords({
+    int? limitOverride,
+    void Function(List<DocumentRecord> matched)? onMatched,
+  }) async {
     final int? effectiveLimit = limitOverride ?? _limitValue;
     final int effectiveOffset = _offsetValue ?? 0;
 
@@ -456,6 +550,8 @@ class QueryBuilder {
       matched.add(record);
       return stopAt == null || matched.length < stopAt;
     }, stopsEarly: stopAt != null);
+
+    onMatched?.call(matched);
 
     if (_orderByField != null) {
       _sortRecords(matched);
@@ -568,7 +664,10 @@ class QueryBuilder {
 
   /// Hash join: each joined collection is scanned once and bucketed by its
   /// foreign field value, instead of one sub-query per outer row.
-  Future<void> _applyJoins(List<Map<String, dynamic>> results) async {
+  Future<void> _applyJoins(
+    List<Map<String, dynamic>> results, {
+    _Expiry? expiry,
+  }) async {
     for (final _JoinSpec spec in _joins) {
       final Map<String, List<Map<String, dynamic>>> buckets = {};
       await for (final DocumentRecord record in _store.scanDocuments(
@@ -579,6 +678,7 @@ class QueryBuilder {
           spec.foreignField,
         );
         if (foreignValue == null) continue;
+        expiry?.add(record.expiresAt);
         final String bucketKey = _joinKey(foreignValue);
         buckets.putIfAbsent(bucketKey, () => []).add(_output(record.document));
       }
@@ -617,6 +717,203 @@ class QueryBuilder {
   }
 }
 
+/// The results of a live query, and what decides whether they are current.
+final class WatchedDocuments {
+  const WatchedDocuments._(this._documents, this._ids, this._expiresAt);
+
+  final List<Map<String, dynamic>> _documents;
+
+  /// The ids of the documents that decide the results.
+  final List<String> _ids;
+
+  /// When the first of the documents read expires.
+  final DateTime? _expiresAt;
+}
+
+/// Keeps the earliest of the expiries it is given.
+final class _Expiry {
+  DateTime? first;
+
+  void add(DateTime? expiresAt) {
+    if (expiresAt == null) return;
+    final DateTime? earliest = first;
+    if (earliest == null || expiresAt.isBefore(earliest)) first = expiresAt;
+  }
+}
+
+/// One listener of [QueryBuilder.watch].
+///
+/// It observes the changes from before its first run, so a write is either
+/// in the results of a run or makes another one follow.
+final class _LiveQuery {
+  _LiveQuery(this._query, this._controller);
+
+  final QueryBuilder _query;
+  final MultiStreamController<List<Map<String, dynamic>>> _controller;
+
+  final List<void Function()> _stops = <void Function()>[];
+
+  /// The documents that decided the last results, or null when unknown.
+  Set<String>? _ids;
+
+  /// Whether something changed since the last run started.
+  bool _stale = true;
+  bool _running = false;
+  bool _ended = false;
+
+  Timer? _expiryTimer;
+  Timer? _restTimer;
+
+  /// Time since the last run ended, and how long that run took.
+  final Stopwatch _rested = Stopwatch();
+  Duration _lastRun = Duration.zero;
+
+  /// Runs shorter than this are not spaced out.
+  static const Duration _shortRun = Duration(milliseconds: 8);
+
+  /// Longest single wait: what a browser timer can count, and soon enough
+  /// to notice that the device's clock was changed.
+  static const Duration _longestWait = Duration(minutes: 10);
+
+  void start(void Function() Function(HubObserver observer) observe) {
+    _controller
+      ..onCancel = _end
+      ..onResume = () {
+        if (_stale) _run();
+      };
+    final int prefixLength = _query.collection.length + 1;
+    try {
+      _stops.add(
+        observe(
+          HubObserver(
+            '${_query.collection}:',
+            onEvent: (DatabaseChangeEvent event) {
+              if (_affects(event, prefixLength)) _changed();
+            },
+            onClose: _close,
+          ),
+        ),
+      );
+      final Set<String> joined = <String>{
+        for (final _JoinSpec join in _query._joins) join.collection,
+      };
+      for (final String collection in joined) {
+        _stops.add(
+          observe(
+            HubObserver(
+              '$collection:',
+              onEvent: (DatabaseChangeEvent _) => _changed(),
+              onClose: _close,
+            ),
+          ),
+        );
+      }
+    } catch (error, stack) {
+      _controller.addError(error, stack);
+      _close();
+      return;
+    }
+    _run();
+  }
+
+  bool _affects(DatabaseChangeEvent event, int prefixLength) {
+    if (_stale) return true;
+    final Set<String>? ids = _ids;
+    if (ids == null || ids.contains(event.key.substring(prefixLength))) {
+      return true;
+    }
+    final Object? value = event.value;
+    if (value is! Map<String, dynamic>) return false;
+    try {
+      return _query._matches(value);
+    } catch (_) {
+      return true; // Running the query reports what is wrong with it.
+    }
+  }
+
+  void _changed() {
+    _stale = true;
+    _run();
+  }
+
+  /// Runs the query until its results are current.
+  Future<void> _run() async {
+    if (_running || _ended || _controller.isPaused) return;
+    _running = true;
+    try {
+      // After the caller, which can be a write with more events to publish.
+      await null;
+      while (_stale && !_ended && !_controller.isPaused) {
+        // A slow query is run at most half of the time, however fast the
+        // writes come.
+        final Duration rest = _lastRun - _rested.elapsed;
+        if (_lastRun >= _shortRun && rest > Duration.zero) {
+          _restTimer ??= Timer(rest, () {
+            _restTimer = null;
+            if (_stale) _run();
+          });
+          return;
+        }
+        _stale = false;
+        // Until this run ends any change counts: it may or may not have read
+        // the document as it was before.
+        _ids = null;
+        _expiryTimer?.cancel();
+        _rested
+          ..reset()
+          ..start();
+        final WatchedDocuments found;
+        try {
+          found = await _query._findWatched();
+        } on DatabaseClosedException {
+          return; // The stream ends when the database has finished closing.
+        } catch (error, stack) {
+          if (!_ended) _controller.addError(error, stack);
+          continue;
+        } finally {
+          _lastRun = _rested.elapsed;
+          _rested.reset();
+        }
+        if (_ended) return;
+        _ids = found._ids.toSet();
+        _awaitExpiry(found._expiresAt);
+        _controller.add(found._documents);
+      }
+    } finally {
+      _running = false;
+    }
+  }
+
+  void _awaitExpiry(DateTime? expiresAt) {
+    if (expiresAt == null || _ended) return;
+    final Duration left = expiresAt.difference(DateTime.now());
+    if (left > _longestWait) {
+      _expiryTimer = Timer(_longestWait, () => _awaitExpiry(expiresAt));
+      return;
+    }
+    _expiryTimer = Timer(
+      left.isNegative ? Duration.zero : left + const Duration(milliseconds: 1),
+      _changed,
+    );
+  }
+
+  void _end() {
+    _ended = true;
+    _expiryTimer?.cancel();
+    _restTimer?.cancel();
+    for (final void Function() stop in _stops) {
+      stop();
+    }
+    _stops.clear();
+  }
+
+  void _close() {
+    if (_ended) return;
+    _end();
+    _controller.close();
+  }
+}
+
 /// The largest integer every platform counts to exactly (2^53 - 1).
 const int _maxInt = 9007199254740991;
 
@@ -635,6 +932,10 @@ enum QueryTerminal {
 
   /// [QueryBuilder.findOne].
   findOne,
+
+  /// [QueryBuilder.find] for [QueryBuilder.watch]; gives a
+  /// [WatchedDocuments].
+  watch,
 
   /// [QueryBuilder.count].
   count,
@@ -704,6 +1005,7 @@ Future<Object?> runQuerySpec(
   return switch (terminal) {
     QueryTerminal.find => query.find(),
     QueryTerminal.findOne => query.findOne(),
+    QueryTerminal.watch => query._findWatched(),
     QueryTerminal.count => query.count(),
     QueryTerminal.executeAggregation => query.executeAggregation(),
     QueryTerminal.distinct => query.distinct(argument! as String),
