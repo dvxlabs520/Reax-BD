@@ -278,6 +278,33 @@ List<Object?> loopAndChange(Object? target, int seed) {
 }
 
 void main() {
+  test('removeWhere that fails inside a loop is like that of any map', () {
+    List<Object?> run(Map<String, dynamic> map) {
+      final List<Object?> seen = <Object?>[];
+      try {
+        for (final String key in map.keys) {
+          seen.add(key);
+          try {
+            map.removeWhere((String k, _) {
+              if (k == 'b') throw StateError('stop');
+              return true;
+            });
+          } on StateError {
+            seen.add('stop');
+          }
+        }
+      } on ConcurrentModificationError {
+        seen.add('changed');
+      }
+      return seen..add('$map');
+    }
+
+    final Map<String, dynamic> plain = <String, dynamic>{'a': 1, 'b': 2};
+    final Map<String, dynamic> shared =
+        shareValue(<String, dynamic>{...plain})! as Map<String, dynamic>;
+    expect(run(shared), run(plain));
+  });
+
   test('removeWhere sees the map without what it already removed', () {
     final Map<String, dynamic> map =
         shareValue(<String, dynamic>{for (int i = 0; i < 8; i++) 'e$i': i})!
