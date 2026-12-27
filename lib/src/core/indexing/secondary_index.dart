@@ -215,7 +215,7 @@ final class IndexValueCodec {
 
   /// Encodes [value] into its order-preserving byte form.
   static Uint8List encodeValue(dynamic value) {
-    final BytesBuilder out = BytesBuilder(copy: false);
+    final BytesBuilder out = BytesBuilder();
     writeValue(out, value);
     return out.toBytes();
   }
@@ -320,24 +320,17 @@ final class IndexValueCodec {
     if (offset >= key.length || key[offset] != docIdTag) {
       throw const CorruptionException('Missing document id in index key');
     }
-    final BytesBuilder out = BytesBuilder(copy: false);
-    int cursor = offset + 1;
-    while (true) {
-      if (cursor >= key.length) {
-        throw const CorruptionException('Truncated document id in index key');
-      }
-      final int byte = key[cursor];
-      if (byte == 0x00) {
-        if (cursor + 1 < key.length && key[cursor + 1] == 0xFF) {
-          out.addByte(0x00);
-          cursor += 2;
-          continue;
-        }
-        return decodeUtf8(out.toBytes());
-      }
-      out.addByte(byte);
-      cursor++;
+    final int start = offset + 1;
+    final int end = _skipEscaped(key, start) - 1;
+    final Uint8List escaped = Uint8List.sublistView(key, start, end);
+    if (!escaped.contains(0x00)) return decodeUtf8(escaped);
+    final BytesBuilder out = BytesBuilder();
+    for (int i = 0; i < escaped.length; i++) {
+      out.addByte(escaped[i]);
+      // Skip the 0xFF that marks a zero of the id.
+      if (escaped[i] == 0x00) i++;
     }
+    return decodeUtf8(out.toBytes());
   }
 
   /// Encodes a double so that its big-endian bytes sort in numeric order.
@@ -357,7 +350,11 @@ final class IndexValueCodec {
   }
 
   /// Writes [bytes] escaping 0x00 as `0x00 0xFF` (order preserving).
-  static void _writeEscaped(BytesBuilder out, List<int> bytes) {
+  static void _writeEscaped(BytesBuilder out, Uint8List bytes) {
+    if (!bytes.contains(0x00)) {
+      out.add(bytes);
+      return;
+    }
     for (final int byte in bytes) {
       if (byte == 0x00) {
         out.addByte(0x00);
@@ -530,7 +527,7 @@ final class IndexKeyCodec {
   /// Key head shared by every entry of [definition]:
   /// prefix + collection + 0x00 + fieldSpec + 0x00.
   static Uint8List entryHead(IndexDefinition definition) {
-    final BytesBuilder out = BytesBuilder(copy: false);
+    final BytesBuilder out = BytesBuilder();
     out.add(indexEntryPrefix);
     out.add(utf8.encode(definition.collection));
     out.addByte(0x00);
@@ -551,7 +548,7 @@ final class IndexKeyCodec {
         'got ${values.length}',
       );
     }
-    final BytesBuilder out = BytesBuilder(copy: false);
+    final BytesBuilder out = BytesBuilder();
     out.add(entryHead(definition));
     for (final dynamic value in values) {
       IndexValueCodec.writeValue(out, value);
@@ -562,7 +559,7 @@ final class IndexKeyCodec {
 
   /// Metadata key that persists the existence of [definition].
   static Uint8List metaKey(IndexDefinition definition) {
-    final BytesBuilder out = BytesBuilder(copy: false);
+    final BytesBuilder out = BytesBuilder();
     out.add(indexMetaPrefix);
     out.add(utf8.encode(definition.collection));
     out.addByte(0x00);
