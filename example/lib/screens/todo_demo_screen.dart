@@ -111,6 +111,7 @@ class _TodoBodyState extends State<_TodoBody> {
         .length;
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -136,14 +137,13 @@ class _TodoBodyState extends State<_TodoBody> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  '$pending pending, ${_todos.length - pending} done',
-                  style: Theme.of(context).textTheme.bodySmall,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Text(
+                '$pending pending, ${_todos.length - pending} done',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
               TextButton.icon(
                 onPressed: _todos.isEmpty

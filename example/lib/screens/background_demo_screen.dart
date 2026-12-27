@@ -64,6 +64,7 @@ final db = await ReaxDB.open(
   }
 
   Future<void> _run({required bool background}) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;

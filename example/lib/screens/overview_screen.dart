@@ -70,6 +70,7 @@ class _OverviewBodyState extends State<_OverviewBody> {
   }
 
   Future<void> _run(String label, Future<void> Function() body) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await body();

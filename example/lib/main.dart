@@ -228,7 +228,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool wide = MediaQuery.sizeOf(context).width >= HomeScreen.wide;
     final bool alone = !wide && _selected != null;
     return PopScope(
-      canPop: !alone,
+      // Going back closes the demo before it leaves the app.
+      canPop: _selected == null,
       onPopInvokedWithResult: (bool popped, _) {
         if (!popped) _back();
       },

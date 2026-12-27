@@ -86,6 +86,7 @@ class _IterationBodyState extends State<_IterationBody> {
   }
 
   Future<void> _run(Future<void> Function() body) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await body();
