@@ -34,3 +34,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  fonts:
+    # Apache License 2.0: assets/fonts/LICENSE
+    - family: RobotoMono
+      fonts:
+        - asset: assets/fonts/RobotoMono-Regular.ttf

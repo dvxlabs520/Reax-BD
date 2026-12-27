@@ -125,10 +125,12 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
   Future<void> _transfer(int amount) => _run(() async {
     try {
       await widget.db.transaction((ReaxTransaction tx) async {
-        final Map<String, dynamic> from =
-            (await tx.get<Map<String, dynamic>>(_checking))!;
-        final Map<String, dynamic> to =
-            (await tx.get<Map<String, dynamic>>(_savings))!;
+        final Map<String, dynamic> from = (await tx.get<Map<String, dynamic>>(
+          _checking,
+        ))!;
+        final Map<String, dynamic> to = (await tx.get<Map<String, dynamic>>(
+          _savings,
+        ))!;
         if ((from['balance'] as int) < amount) {
           throw const InsufficientFunds('checking');
         }
@@ -156,10 +158,12 @@ class _TransactionsBodyState extends State<_TransactionsBody> {
     await Future.wait<void>(<Future<void>>[
       for (int i = 0; i < 10; i++)
         widget.db.transaction((ReaxTransaction tx) async {
-          final Map<String, dynamic> from =
-              (await tx.get<Map<String, dynamic>>(_checking))!;
-          final Map<String, dynamic> to =
-              (await tx.get<Map<String, dynamic>>(_savings))!;
+          final Map<String, dynamic> from = (await tx.get<Map<String, dynamic>>(
+            _checking,
+          ))!;
+          final Map<String, dynamic> to = (await tx.get<Map<String, dynamic>>(
+            _savings,
+          ))!;
           await tx.put(_checking, <String, dynamic>{
             ...from,
             'balance': (from['balance'] as int) - 10,

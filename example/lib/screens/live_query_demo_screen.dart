@@ -12,11 +12,15 @@ class LiveQueryDemoScreen extends StatelessWidget {
   const LiveQueryDemoScreen({super.key});
 
   static const String _snippet = '''
-// No two contacts with the same email, however they are saved.
-await db.createIndex('contacts', ['email'], unique: true);
+// Never two contacts with the same email.
+await db.createIndex(
+  'contacts',
+  ['email'],
+  unique: true,
+);
 
-// Contacts in Madrid, or marked as favorites: a list that updates itself.
-final Stream<List<Map<String, dynamic>>> contacts = db
+// In Madrid, or a favorite.
+final contacts = db
     .query('contacts')
     .whereAny([
       (q) => q.whereEquals('city', 'Madrid'),
@@ -226,10 +230,11 @@ class _ContactsBodyState extends State<_ContactsBody> {
     return ListTile(
       key: ValueKey<String>(contact['id'] as String),
       title: Text(contact['name'] as String),
-      subtitle: Text('${contact['city']} · ${contact['email']}'),
+      subtitle: Text('${contact['city']}, ${contact['email']}'),
       leading: IconButton(
         tooltip: favorite ? 'Remove from favorites' : 'Add to favorites',
         icon: Icon(favorite ? Icons.star : Icons.star_border),
+        color: favorite ? Theme.of(context).colorScheme.primary : null,
         onPressed: () => _toggle(contact),
       ),
       trailing: IconButton(

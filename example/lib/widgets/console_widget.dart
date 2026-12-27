@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart';
+
 /// Severity of a console line. It only affects colouring.
 enum LogTone {
   /// Neutral progress output.
@@ -18,17 +20,14 @@ enum LogTone {
 /// One line of console output.
 @immutable
 class ConsoleLine {
-  /// Creates a console line stamped with [time].
-  const ConsoleLine(this.text, this.tone, this.time);
+  /// Creates a console line.
+  const ConsoleLine(this.text, this.tone);
 
   /// The text to display.
   final String text;
 
   /// How the line is coloured.
   final LogTone tone;
-
-  /// When the line was appended.
-  final DateTime time;
 }
 
 /// Collects the console output of one demo screen.
@@ -40,7 +39,7 @@ class ConsoleController extends ValueNotifier<List<ConsoleLine>> {
   ConsoleController() : super(const <ConsoleLine>[]);
 
   void _add(String text, LogTone tone) {
-    value = <ConsoleLine>[...value, ConsoleLine(text, tone, DateTime.now())];
+    value = <ConsoleLine>[...value, ConsoleLine(text, tone)];
   }
 
   /// Appends neutral output.
@@ -99,93 +98,65 @@ class _ConsoleWidgetState extends State<ConsoleWidget> {
     });
   }
 
-  static const Map<LogTone, Color> _colors = <LogTone, Color>{
-    LogTone.info: Color(0xFFB0BEC5),
-    LogTone.success: Color(0xFF81C784),
-    LogTone.warning: Color(0xFFFFB74D),
-    LogTone.failure: Color(0xFFE57373),
+  static Color _color(ExampleColors colors, LogTone tone) => switch (tone) {
+    LogTone.info => colors.onCode,
+    LogTone.success => colors.codeString,
+    LogTone.warning => colors.codeKeyword,
+    LogTone.failure => colors.codeError,
   };
 
   @override
   Widget build(BuildContext context) {
+    final ExampleColors colors = ExampleColors.of(context);
     return ValueListenableBuilder<List<ConsoleLine>>(
       valueListenable: widget.controller,
       builder: (BuildContext context, List<ConsoleLine> lines, _) {
         if (lines.isNotEmpty) _scrollToEnd();
-        return Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                color: const Color(0xFF37474F),
-                padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                child: Row(
+        return Container(
+          height: widget.height,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: colors.code,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: lines.isEmpty
+              ? Center(
+                  child: Text(
+                    'Run an action to see output here.',
+                    style: TextStyle(color: colors.codeComment),
+                  ),
+                )
+              : Stack(
                   children: <Widget>[
-                    const Icon(
-                      Icons.terminal,
-                      size: 18,
-                      color: Color(0xFF81C784),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Output',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
+                    ListView.builder(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(16, 16, 56, 16),
+                      itemCount: lines.length,
+                      itemBuilder: (BuildContext context, int index) => Text(
+                        lines[index].text,
+                        style: TextStyle(
+                          fontFamily: monoFont,
+                          fontSize: 12.5,
+                          height: 1.55,
+                          color: _color(colors, lines[index].tone),
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    Text(
-                      '${lines.length} lines',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: IconButton(
+                        onPressed: widget.controller.clear,
+                        icon: Icon(
+                          Icons.clear_all,
+                          size: 20,
+                          color: colors.codeComment,
+                        ),
+                        tooltip: 'Clear output',
                       ),
-                    ),
-                    IconButton(
-                      onPressed: widget.controller.clear,
-                      icon: const Icon(Icons.clear_all, color: Colors.white70),
-                      tooltip: 'Clear output',
                     ),
                   ],
                 ),
-              ),
-              Container(
-                height: widget.height,
-                width: double.infinity,
-                color: const Color(0xFF263238),
-                child:
-                    lines.isEmpty
-                        ? const Center(
-                          child: Text(
-                            'Run an action to see output here.',
-                            style: TextStyle(color: Colors.white38),
-                          ),
-                        )
-                        : ListView.builder(
-                          controller: _scroll,
-                          padding: const EdgeInsets.all(12),
-                          itemCount: lines.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final ConsoleLine line = lines[index];
-                            final String stamp = line.time
-                                .toIso8601String()
-                                .substring(11, 19);
-                            return Text(
-                              line.text.isEmpty ? '' : '$stamp  ${line.text}',
-                              style: TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 12,
-                                height: 1.4,
-                                color: _colors[line.tone],
-                              ),
-                            );
-                          },
-                        ),
-              ),
-            ],
-          ),
         );
       },
     );

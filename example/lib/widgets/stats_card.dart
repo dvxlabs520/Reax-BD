@@ -34,31 +34,34 @@ class StatsCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(title, style: theme.textTheme.titleMedium),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 24,
-              runSpacing: 12,
-              children: <Widget>[
-                for (final Stat stat in stats)
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        stat.value,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: theme.colorScheme.primary,
+            const SizedBox(height: 16),
+            LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints size) {
+                final int columns = (size.maxWidth / 130).floor().clamp(2, 6);
+                return Wrap(
+                  runSpacing: 16,
+                  children: <Widget>[
+                    for (final Stat stat in stats)
+                      SizedBox(
+                        width: (size.maxWidth / columns).floorToDouble(),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              stat.value,
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            Text(stat.label, style: theme.textTheme.bodySmall),
+                          ],
                         ),
                       ),
-                      Text(
-                        stat.label,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
+                  ],
+                );
+              },
             ),
           ],
         ),

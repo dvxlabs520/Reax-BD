@@ -147,6 +147,7 @@ final db = await ReaxDB.open(
           if (_error case final Object error) ErrorCard(error: error),
           for (final MapEntry<bool, Duration> result in _results.entries)
             Card(
+              margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
                 title: Text(
                   result.key ? 'In the background' : 'In the UI isolate',

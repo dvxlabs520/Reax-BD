@@ -49,6 +49,19 @@ a relative path points to a read-only folder, and `open` fails with a
 Needs Dart 3.12 or later (Flutter 3.44 or later). Runs on Android, iOS,
 macOS, Windows, Linux, the web and the Dart VM.
 
+## See it running
+
+The [example app](example) has a screen for each feature, with its code next
+to it. It runs on phones, desktops and in a browser.
+
+<p>
+  <img src="doc/screenshots/home.png" width="240" alt="Example app: records take their place in key order as they are saved">
+  <img src="doc/screenshots/live_queries.png" width="240" alt="Example app: a contact list that a query keeps up to date">
+  <img src="doc/screenshots/transactions.png" width="240" alt="Example app: a transfer in a transaction, in dark mode">
+</p>
+
+<img src="doc/screenshots/desktop.png" width="736" alt="Example app on a desktop: the list of demos, a live query and its code">
+
 ## New in 2.8.0
 
 - **Runs in the browser**, in JavaScript and WebAssembly. [What is different

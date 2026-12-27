@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
 import '../services/database_service.dart';
+import '../services/database_turn.dart';
+import '../theme.dart';
 import '../widgets/action_button.dart';
 import '../widgets/demo_scaffold.dart';
 
@@ -35,6 +37,7 @@ db.watch('*').listen((event) => reload());
   final TextEditingController _valueController = TextEditingController();
 
   SimpleReaxDB? _db;
+  DatabaseTurn? _turn;
   StreamSubscription<DatabaseChangeEvent>? _subscription;
   Object? _error;
   List<MapEntry<String, Object?>> _entries = <MapEntry<String, Object?>>[];
@@ -46,18 +49,19 @@ db.watch('*').listen((event) => reload());
   }
 
   Future<void> _open() async {
+    final DatabaseTurn turn = await DatabaseTurn.take('basics');
+    if (!mounted) return turn.end();
     try {
       // ReaxDB never derives an encryption key from the database name.
       // Pass an EncryptionConfig if these values need to be encrypted.
       final SimpleReaxDB db = await DatabaseService.openSimple('basics');
-      if (!mounted) {
-        await db.close();
-        return;
-      }
+      if (!mounted) return turn.end(db.close());
+      _turn = turn;
       _subscription = db.watch().listen((DatabaseChangeEvent _) => _reload());
       setState(() => _db = db);
       await _reload();
     } catch (error) {
+      if (_turn == null) turn.end();
       if (mounted) setState(() => _error = error);
     }
   }
@@ -124,7 +128,7 @@ db.watch('*').listen((event) => reload());
     _keyController.dispose();
     _valueController.dispose();
     _subscription?.cancel();
-    _db?.close();
+    _turn?.end(_db?.close());
     super.dispose();
   }
 
@@ -176,8 +180,7 @@ db.watch('*').listen((event) => reload());
                     controller: _keyController,
                     decoration: const InputDecoration(
                       labelText: 'Key',
-                      helperText: 'for example user:3',
-                      border: OutlineInputBorder(),
+                      helperText: 'like user:3',
                     ),
                   ),
                 ),
@@ -188,8 +191,7 @@ db.watch('*').listen((event) => reload());
                     controller: _valueController,
                     decoration: const InputDecoration(
                       labelText: 'Value',
-                      helperText: 'text, number, bool or JSON',
-                      border: OutlineInputBorder(),
+                      helperText: 'text or JSON',
                     ),
                     onSubmitted: (_) => _add(),
                   ),
@@ -222,7 +224,7 @@ db.watch('*').listen((event) => reload());
                             entry.value is Map || entry.value is List
                                 ? jsonEncode(entry.value)
                                 : '${entry.value}',
-                            style: const TextStyle(fontFamily: 'monospace'),
+                            style: const TextStyle(fontFamily: monoFont),
                           ),
                           trailing: IconButton(
                             icon: const Icon(Icons.delete_outline),

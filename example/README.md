@@ -1,8 +1,10 @@
 # ReaxDB example
 
 A Flutter application that demonstrates the ReaxDB API, one screen per
-feature. Each screen states what it shows, lists the calls it is built from,
-and then does exactly that against a real database on the device.
+feature. Each screen says what it shows, does it against a real database on
+the device, and has its code one tap away (or next to it, on a wide window).
+
+<img src="../doc/screenshots/desktop.png" width="736" alt="The example app on a desktop">
 
 ## Running it
 
@@ -17,15 +19,15 @@ always runs against the source in this repository. It runs on Android, iOS,
 macOS, Windows, Linux and in a browser.
 
 Databases are created under the application documents directory, in
-`reaxdb_example/<demo>`. In a browser that is just their name. Every demo owns its own directory, so no two demos
-contend for the same on-disk lock, and each closes its database when its
-screen is popped.
+`reaxdb_example/<demo>`. In a browser that is just their name. Every demo has
+a database of its own and closes it when you leave its screen.
 
 ## What each screen demonstrates
 
 | Screen | API |
 | --- | --- |
-| Overview | `ReaxDB.open`, `info()`, `statistics()`, `cacheStats`, `storageStats`, `flush()`, `compact()`, `schemaVersion` with `onUpgrade` |
+| Home | `keepInMemory`, `scanSync`: records saved in any order, shown in key order |
+| Look inside | `ReaxDB.open`, `info()`, `statistics()`, `cacheStats`, `storageStats`, `flush()`, `compact()`, `schemaVersion` with `onUpgrade` |
 | Key/value basics | `ReaxDB.simple`, `SimpleReaxDB.put/get/putAll/getAll/query/watch` |
 | Typed collections | `db.collection<T>(fromJson:, toJson:)`, compound `createIndex`, `find`, `watch` |
 | Live queries | `query().watch()` in a `StreamBuilder`, `whereAny` for "or", `createIndex(unique: true)` and `UniqueConstraintException` |
@@ -39,7 +41,7 @@ screen is popped.
 | Todo list | reverse prefix scans plus `watchPrefix` change streams |
 | Chat | an append-only log rendered from a change stream, without polling |
 
-The Overview screen also runs a real schema migration: it creates a scratch
+Look inside also runs a real schema migration: it creates a scratch
 database at version 1, reopens it at version 2 and shows the `onUpgrade`
 callback rewriting the stored documents.
 
@@ -72,6 +74,12 @@ flutter test
 - `test/screens_smoke_test.dart` mounts every demo screen against a temporary
   database on a phone-sized surface, then unmounts it: each screen has to
   open, lay out without overflowing, and dispose cleanly. It also drives the
-  iteration, live query, speed, background and backup demos, and checks what
-  they show.
+  home screen and the iteration, live query, speed, background and backup
+  demos, and checks what they show.
 - `test/widget_test.dart` covers the catalogue and the shared widgets.
+
+The screenshots come from `flutter test tool/screenshots_test.dart`, which
+leaves them in `build/screenshots`.
+
+The code uses Roboto Mono, under the
+[Apache License 2.0](assets/fonts/LICENSE).
