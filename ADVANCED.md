@@ -88,10 +88,9 @@ as a `Uint8List`; any other list of ints is stored as a list of numbers.
 Anything else throws `SerializationException` at write time. ReaxDB never
 silently stores a mangled value or returns `null` to mean "decode failed".
 
-One limit applies to keys. They are stored as UTF-8, which cannot hold half of
-a surrogate pair (what is left when a string is cut in the middle of an
-emoji), so two keys that differ only there are the same key. Values keep such
-strings exactly.
+Keys are stored as UTF-8, which cannot hold half of a surrogate pair (what is
+left when a string is cut in the middle of an emoji). Writing such a key
+throws `InvalidKeyException`. Values keep such strings exactly.
 
 Documents use the key shape `collection:id`. That is what queries, indexes and
 typed collections address. Typed collections store ordinary documents under
@@ -466,10 +465,10 @@ Without `orderBy`, the order of results, and therefore which documents a
 when it matters. Documents with equal values are then ordered by id, so pages
 made with `offset` and `limit` never repeat or skip one.
 
-A query reads while other writes go on. Each range of an index is read as a
-snapshot, but `whereIn` reads one range per value, so a document that moves
-between two listed values during the query can be missed or seen in its older
-place. Run the query inside a write-free moment if that matters.
+A query reads while other writes go on. The index is read as one snapshot,
+`whereIn` included, and each candidate is then loaded and checked as it is at
+that moment. A document that matches all along is always found. One that is
+changed during the query is judged by its old or its new content.
 
 `count()` without conditions counts keys, so it includes values stored under
 `collection:` that are not documents. `update` sets top-level fields; a dotted
@@ -669,6 +668,11 @@ same guarantee. If
 an isolate that holds a database dies without closing it, the lock is
 released when that isolate's memory is reclaimed; close databases
 explicitly.
+
+On iOS, keep the database in the app's own container. The system ends an app
+that is suspended while it holds a file lock in a shared App Group container,
+so a database placed there has to be closed before the app goes to the
+background.
 
 ## Operational notes
 

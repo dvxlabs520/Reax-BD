@@ -915,7 +915,9 @@ final class ReaxDB {
   }
 
   Future<T> _track<T>(Future<T> Function() body) {
-    final Future<T> result = body();
+    // An error thrown before the first await (a value that cannot be stored)
+    // reaches the caller through the future, like every other one.
+    final Future<T> result = Future<T>.sync(body);
     late final Future<void> guard;
     guard = result.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       _inFlight.remove(guard);
@@ -1079,6 +1081,19 @@ final class ReaxDB {
   /// byte is 0x00 exactly when its first code unit is 0.
   static void _checkKey(String key) {
     if (key.isEmpty || key.codeUnitAt(0) == 0) encodeKey(key);
+  }
+
+  /// Rejects a new key that UTF-8 cannot hold: every lone half of a
+  /// surrogate pair is stored as U+FFFD, so two such keys would silently
+  /// overwrite each other. Reads and deletes still accept them, for entries
+  /// written before 2.7.1.
+  static void _checkWritable(String key) {
+    if (hasLoneSurrogate(key)) {
+      throw InvalidKeyException(
+        'Key ${Redaction.key(key)} contains half of a surrogate pair (a '
+        'string cut in the middle of an emoji?), which cannot be stored',
+      );
+    }
   }
 
   /// Reads several keys, returning null for those absent or expired.
@@ -2368,36 +2383,41 @@ final class ReaxTransaction {
     Duration? ttl,
     DateTime? expiresAt,
   }) {
-    final (_EngineClient, int)? remote = _remote;
-    if (remote != null) {
-      ReaxDB._checkKey(key);
-      return remote.$1.call(
-        _opTxPut,
-        remote.$2,
-        key,
-        value,
-        ReaxDB._resolveExpiry(ttl, expiresAt),
-      );
-    }
-    final Uint8List keyBytes = ReaxDB.encodeKey(key);
-    return _tx.put(
-      key,
-      _db._toStored(
-        RecordEnvelope.encode(
+    return Future<void>.sync(() {
+      ReaxDB._checkWritable(key);
+      final (_EngineClient, int)? remote = _remote;
+      if (remote != null) {
+        ReaxDB._checkKey(key);
+        return remote.$1.call(
+          _opTxPut,
+          remote.$2,
+          key,
           value,
-          expiresAt: ReaxDB._resolveExpiry(ttl, expiresAt),
+          ReaxDB._resolveExpiry(ttl, expiresAt),
+        );
+      }
+      final Uint8List keyBytes = ReaxDB.encodeKey(key);
+      return _tx.put(
+        key,
+        _db._toStored(
+          RecordEnvelope.encode(
+            value,
+            expiresAt: ReaxDB._resolveExpiry(ttl, expiresAt),
+          ),
+          keyBytes,
         ),
-        keyBytes,
-      ),
-    );
+      );
+    });
   }
 
   /// Buffers a deletion of [key] to apply at commit.
   Future<void> delete(String key) {
-    ReaxDB.encodeKey(key);
-    final (_EngineClient, int)? remote = _remote;
-    if (remote != null) return remote.$1.call(_opTxDelete, remote.$2, key);
-    return _tx.delete(key);
+    return Future<void>.sync(() {
+      ReaxDB.encodeKey(key);
+      final (_EngineClient, int)? remote = _remote;
+      if (remote != null) return remote.$1.call(_opTxDelete, remote.$2, key);
+      return _tx.delete(key);
+    });
   }
 }
 
@@ -2407,7 +2427,9 @@ final class _Mutation {
     : envelope = RecordEnvelope.encode(value, expiresAt: expiresAt),
       isDelete = false,
       onlyIfExpired = false,
-      keepsExpiry = false;
+      keepsExpiry = false {
+    ReaxDB._checkWritable(key);
+  }
 
   /// A put that keeps the expiry the entry has when the pipeline applies it.
   _Mutation.update(this.key, Object? value)

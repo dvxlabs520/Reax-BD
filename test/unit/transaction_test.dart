@@ -61,6 +61,13 @@ class FakeStorageEngine implements StorageEngine {
   }
 
   @override
+  Stream<KeyValue> scanRanges(List<KeyRange> ranges) async* {
+    for (final KeyRange range in ranges) {
+      yield* scan(startKey: range.start, endKey: range.end);
+    }
+  }
+
+  @override
   Stream<KeyValue> scan({
     Uint8List? startKey,
     Uint8List? endKey,

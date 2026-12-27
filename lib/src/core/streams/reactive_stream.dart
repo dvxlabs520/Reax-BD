@@ -136,14 +136,16 @@ class ReactiveStream {
     final Stream<DatabaseChangeEvent> source = _source;
     return ReactiveStream(
       Stream<DatabaseChangeEvent>.multi((controller) {
-        DateTime? lastEmit;
+        // Not the wall clock: setting the device's clock back would silence
+        // the stream until it caught up.
+        final Stopwatch sinceEmit = Stopwatch();
         final StreamSubscription<DatabaseChangeEvent> subscription = source
             .listen(
               (DatabaseChangeEvent event) {
-                final DateTime now = DateTime.now();
-                final DateTime? last = lastEmit;
-                if (last == null || now.difference(last) >= duration) {
-                  lastEmit = now;
+                if (!sinceEmit.isRunning || sinceEmit.elapsed >= duration) {
+                  sinceEmit
+                    ..reset()
+                    ..start();
                   controller.add(event);
                 }
               },

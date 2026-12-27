@@ -47,6 +47,13 @@ final class _TableHandle {
   int refs = 0;
 }
 
+/// A set of tables kept readable by [LsmTree.snapshot].
+final class TableSnapshot {
+  TableSnapshot._(this._version);
+
+  final _Version _version;
+}
+
 /// Immutable membership snapshot. `levels[0]` is L0 ordered oldest to
 /// newest; deeper levels are ordered by ascending minimum key and never
 /// overlap internally. The lists are never mutated once installed.
@@ -224,6 +231,17 @@ final class LsmTree {
     v.refs++;
     return v;
   }
+
+  /// Keeps the current set of tables readable, so that several [scan] calls
+  /// can read the same one. Pass it to [release] exactly once.
+  TableSnapshot snapshot() {
+    _ensureOpen();
+    return TableSnapshot._(_pin());
+  }
+
+  /// Ends the use of [snapshot]. Scans already started on it are not
+  /// affected.
+  void release(TableSnapshot snapshot) => _unpin(snapshot._version);
 
   void _unpin(_Version v) {
     if (--v.refs > 0) return;
@@ -422,15 +440,18 @@ final class LsmTree {
   /// are captured now and kept alive until the stream finishes or its
   /// subscription is cancelled (a stream that is never listened to keeps
   /// them until [close]). [limitHint] sizes the first read of each table
-  /// for scans that will stop early.
+  /// for scans that will stop early. With [of] the tables of that snapshot
+  /// are read instead of the current ones.
   Stream<SSTableEntry> scan({
     Uint8List? startKey,
     Uint8List? endKey,
     bool reverse = false,
     int? limitHint,
+    TableSnapshot? of,
   }) {
     _ensureOpen();
-    final v = _pin();
+    final v = of?._version ?? _current;
+    v.refs++;
     bool overlaps(SSTable t) =>
         (startKey == null || ByteKey.compareBytes(t.maxKey, startKey) >= 0) &&
         (endKey == null || ByteKey.compareBytes(t.minKey, endKey) < 0);
