@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import '../errors/exceptions.dart';
 import '../query/query_builder.dart';
 import '../storage/storage_engine.dart';
+import '../util/byte_key.dart';
 import '../util/utf8.dart';
 import 'secondary_index.dart';
 
@@ -312,10 +313,15 @@ final class IndexManager {
   /// first few matches stops the index scan early by cancelling. Chunked
   /// because a stream event per id costs more than the lookup it feeds.
   /// Null when no index can serve any of [conditions].
+  ///
+  /// With [stopsEarly] a chunk also ends where the ids of one `whereIn` value
+  /// do, so a query that needs a few matches does not load the documents of
+  /// many values first.
   Stream<List<String>>? candidateIdChunks(
     String collection,
     List<QueryCondition> conditions, {
     int chunkSize = 256,
+    bool stopsEarly = false,
   }) {
     if (conditions.isEmpty) return null;
 
@@ -329,7 +335,7 @@ final class IndexManager {
       }
     }
     if (best == null) return null;
-    return _execute(best, chunkSize);
+    return _execute(best, chunkSize, stopsEarly);
   }
 
   /// Releases in-memory index state.
@@ -485,7 +491,15 @@ final class IndexManager {
     );
   }
 
-  Stream<List<String>> _execute(_IndexPlan plan, int chunkSize) async* {
+  static bool _isIn(KeyRange range, Uint8List key) =>
+      ByteKey.compareBytes(key, range.start) >= 0 &&
+      ByteKey.compareBytes(key, range.end) < 0;
+
+  Stream<List<String>> _execute(
+    _IndexPlan plan,
+    int chunkSize,
+    bool stopsEarly,
+  ) async* {
     final IndexDefinition definition = plan.definition;
     final Uint8List head = IndexKeyCodec.entryHead(definition);
 
@@ -500,9 +514,23 @@ final class IndexManager {
 
     final Set<String> seen = <String>{};
 
-    Stream<List<String>> idsOf(Stream<KeyValue> postings) async* {
+    // [breaks] are the ends of the ranges [postings] goes through, in order.
+    Stream<List<String>> idsOf(
+      Stream<KeyValue> postings, {
+      List<KeyRange> breaks = const <KeyRange>[],
+    }) async* {
       List<String> chunk = <String>[];
+      int range = 0;
       await for (final KeyValue pair in postings) {
+        if (range < breaks.length && !_isIn(breaks[range], pair.key)) {
+          while (range < breaks.length && !_isIn(breaks[range], pair.key)) {
+            range++;
+          }
+          if (chunk.isNotEmpty) {
+            yield chunk;
+            chunk = <String>[];
+          }
+        }
         final String id = IndexKeyCodec.docIdFromEntryKey(definition, pair.key);
         if (!seen.add(id)) continue;
         chunk.add(id);
@@ -534,11 +562,13 @@ final class IndexManager {
     if (plan.inValues != null) {
       // One snapshot for all the values: a document that moves from one to
       // another meanwhile is found under the one it had.
+      final List<KeyRange> ranges = <KeyRange>[
+        for (final dynamic value in plan.inValues!)
+          equality([...plan.eqValues, value]),
+      ];
       yield* idsOf(
-        _storage.scanRanges(<KeyRange>[
-          for (final dynamic value in plan.inValues!)
-            equality([...plan.eqValues, value]),
-        ]),
+        _storage.scanRanges(ranges),
+        breaks: stopsEarly ? ranges : const <KeyRange>[],
       );
       return;
     }

@@ -14,13 +14,20 @@ library;
 /// `id` field are updated in place instead of being duplicated.
 final class DocumentRecord {
   /// Creates a record for [document] stored under [id].
-  DocumentRecord(String id, this.document) : _id = id, _key = id, _offset = 0;
+  DocumentRecord(String id, this.document, {this.expiresAt})
+    : _id = id,
+      _key = id,
+      _offset = 0;
 
   /// Creates a record for [document] stored under [key], whose id starts at
   /// [offset]. The id is cut out only if someone asks for it.
-  DocumentRecord.fromKey(String key, int offset, this.document)
-    : _key = key,
-      _offset = offset;
+  DocumentRecord.fromKey(
+    String key,
+    int offset,
+    this.document, {
+    this.expiresAt,
+  }) : _key = key,
+       _offset = offset;
 
   final String _key;
   final int _offset;
@@ -31,6 +38,9 @@ final class DocumentRecord {
 
   /// The decoded document.
   final Map<String, dynamic> document;
+
+  /// When the document expires, or null when it does not.
+  final DateTime? expiresAt;
 }
 
 /// Read/write access to the documents of named collections.
@@ -85,12 +95,9 @@ abstract interface class DocumentStore {
   /// Deletes the document under [id] through the write pipeline.
   Future<void> deleteDocument(String collection, String id);
 
-  /// Writes every document of [documents], keyed by id, in one atomic
+  /// Writes every record of [documents], with its expiry, in one atomic
   /// batch through the write pipeline.
-  Future<void> putDocuments(
-    String collection,
-    Map<String, Map<String, dynamic>> documents,
-  );
+  Future<void> putDocuments(String collection, List<DocumentRecord> documents);
 
   /// Deletes the documents of [ids] in one atomic batch through the write
   /// pipeline.

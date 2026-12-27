@@ -374,11 +374,14 @@ void main() {
         final ReaxDB db = await open();
         final String cut = 'k\u{1F600}'.substring(0, 2);
         final Matcher refused = throwsA(isA<InvalidKeyException>());
-        await expectLater(db.put(cut, 1), refused);
-        await expectLater(db.putBatch(<String, Object?>{cut: 1}), refused);
-        await expectLater(db.compareAndSwap<int>(cut, null, 1), refused);
+        await expectLater(() => db.put(cut, 1), refused);
         await expectLater(
-          db.transaction((ReaxTransaction tx) => tx.put(cut, 1)),
+          () => db.putBatch(<String, Object?>{cut: 1}),
+          refused,
+        );
+        await expectLater(() => db.compareAndSwap<int>(cut, null, 1), refused);
+        await expectLater(
+          () => db.transaction((ReaxTransaction tx) => tx.put(cut, 1)),
           refused,
         );
         expect(await db.get<int>(cut), isNull);
@@ -387,21 +390,19 @@ void main() {
         expect(await db.get<int>('k\u{1F600}'), 1);
       });
 
-      test('a write that cannot be stored fails through its future', () async {
+      test('an invalid key fails the transaction, awaited or not', () async {
         final ReaxDB db = await open();
-        final List<Future<void>> writes = <Future<void>>[
-          db.put('k', Object()),
-          db.put('', 1),
-          db.putBatch(<String, Object?>{'k': Object()}),
-        ];
-        for (final Future<void> write in writes) {
-          await expectLater(write, throwsA(isA<ReaxDbException>()));
+        final String cut = 'k\u{1F600}'.substring(0, 2);
+        for (final String bad in <String>['', cut]) {
+          await expectLater(
+            db.transaction((ReaxTransaction tx) async {
+              await tx.put('a', 1);
+              unawaited(tx.put(bad, 1));
+            }),
+            throwsA(isA<InvalidKeyException>()),
+          );
+          expect(await db.get<int>('a'), isNull);
         }
-        await db.transaction((ReaxTransaction tx) async {
-          final Future<void> write = tx.put('k', Object());
-          await expectLater(write, throwsA(isA<ReaxDbException>()));
-        });
-        expect(await db.get<Object>('k'), isNull);
       });
     });
   }

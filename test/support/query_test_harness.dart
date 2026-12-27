@@ -221,10 +221,10 @@ final class PipelineDocumentStore implements DocumentStore {
   @override
   Future<void> putDocuments(
     String collection,
-    Map<String, Map<String, dynamic>> documents,
+    List<DocumentRecord> documents,
   ) async {
-    for (final MapEntry<String, Map<String, dynamic>> e in documents.entries) {
-      await putDocument(collection, e.key, e.value);
+    for (final DocumentRecord record in documents) {
+      await putDocument(collection, record.id, record.document);
     }
   }
 

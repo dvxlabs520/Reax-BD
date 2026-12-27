@@ -349,6 +349,15 @@ Issues and pull requests are welcome at
 <https://github.com/dvxlabs520/Reax-BD>. A bug fix should come with a test
 that fails before it and passes after.
 
+Before each release, besides the test suite:
+
+- Databases written by earlier versions since 2.0.0 are opened, read and
+  changed with the new code (`test/quality/compatibility_test.dart`).
+- Random work runs while the disk fails and the process is killed, and must
+  lose nothing that was confirmed (`test/quality/engine_model_test.dart`).
+- The new code and the published version do the same random work, and must give
+  the same answers without being slower (`tool/quality/compare.dart`).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

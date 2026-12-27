@@ -37,6 +37,9 @@ Data:
   deleted as leftovers before.
 - A key or string that starts with U+FEFF keeps that character, and a string
   value with half of a surrogate pair is stored exactly.
+- With `SyncMode.none`, killing the app while it moved data from the log to its
+  tables could bring back older values, or half of a transaction. This was an
+  old error.
 - `query.update` keeps the expiry of the documents it changes.
 - A key with half of a surrogate pair is refused with `InvalidKeyException`.
   Two such keys could silently overwrite each other.
@@ -98,6 +101,10 @@ Backups, logs and space:
 
 ### Changed
 
+- A change event carries the value as it is stored, so a `List<String>` arrives
+  as a `List<dynamic>`, the same as from `get`.
+- `compareAndSwap<int>` on a value that is not an int returns `false` instead of
+  throwing.
 - The example app builds again for iOS, macOS and Android with current tools,
   and CI builds it on every change.
 

@@ -35,7 +35,7 @@ jobs:
         run: dart pub get
 
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test
+        run: dart format --output=none --set-exit-if-changed lib test tool
 
       - name: Analyze
         run: dart analyze --fatal-infos
@@ -53,6 +53,27 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
+
+  # The same random work with the newest published version and with this code:
+  # every answer has to be the same. Times are compared before a release, on a
+  # quiet machine (see tool/quality/compare.dart).
+  compare:
+    name: same answers as the published version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.4'
+          cache: true
+
+      - name: Install dependencies
+        run: dart pub get
+
+      - name: Compare
+        run: dart run tool/quality/compare.dart --answers --seeds 12
 
   # Analyzing the example says nothing about its platform projects: they
   # were broken for months while the job above stayed green. This builds

@@ -900,17 +900,18 @@ abstract final class LegacyMigration {
       );
     }
 
-    // AES-GCM authenticates every value, so one hit proves the key. Xor and
-    // plaintext do not: a wrong key still turns a few values into something
-    // readable, and the rest into garbage.
+    // AES-GCM authenticates every value, so one hit proves the key. Xor does
+    // not: a wrong key still turns a few values into something readable, and
+    // the rest into garbage. Without a key there is no such doubt: what is
+    // readable is migrated, and the rest reported.
     if (best!.mode != LegacyEncryptionMode.aes256 &&
+        legacyEncryptionKey != null &&
+        legacyEncryptionKey.isNotEmpty &&
         bestHits * 2 <= sample.length) {
       throw EncryptionException(
         'Only $bestHits of ${sample.length} sampled records of this ReaxDB '
-        '1.x database could be read, so the '
-        '${legacyEncryptionKey == null || legacyEncryptionKey.isEmpty ? 'database is probably encrypted. Pass the original key as '
-                  'legacyEncryptionKey.' : 'legacy encryption key is probably wrong. Nothing was '
-                  'migrated.'}',
+        '1.x database could be read, so the legacy encryption key is '
+        'probably wrong. Nothing was migrated.',
       );
     }
 

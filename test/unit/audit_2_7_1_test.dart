@@ -1,8 +1,7 @@
-/// Defects found by an independent review of 2.7.1 before its release.
+/// Defects found by the independent reviews of 2.7.1 before its release.
 ///
-/// Except for the archive of ReaxDB 2.0, which no version since 2.1 could
-/// restore, all of them worked in 2.7.0: these tests keep the fixes of 2.7.1
-/// from costing anything that worked before.
+/// Most of them worked in 2.7.0: these tests keep the fixes of 2.7.1 from
+/// costing anything that worked before.
 @TestOn('vm')
 library;
 
@@ -15,6 +14,7 @@ import 'package:path/path.dart' as p;
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:reaxdb_dart/reaxdb_dart_io.dart';
 import 'package:reaxdb_dart/src/core/platform/native_io.dart';
+import 'package:reaxdb_dart/src/core/storage/io_faults.dart';
 import 'package:reaxdb_dart/src/core/wal/write_ahead_log.dart';
 import 'package:test/test.dart';
 
@@ -68,6 +68,7 @@ void main() {
   });
 
   tearDown(() async {
+    IoFaults.hook = null;
     await ReaxDB.closeAll();
     root.deleteSync(recursive: true);
   });
@@ -321,4 +322,146 @@ void main() {
     expect(seen, <String>['put a', 'delete a']);
     await subscription.cancel();
   });
+
+  test('an invalid value fails the transaction, awaited or not', () async {
+    final ReaxDB db = await ReaxDB.open(path: at('db'));
+    await expectLater(
+      db.transaction((ReaxTransaction tx) async {
+        await tx.put('a', 1);
+        unawaited(tx.put('b', Object()));
+      }),
+      throwsA(isA<SerializationException>()),
+    );
+    expect(await db.get<int>('a'), isNull);
+  });
+
+  test('a transaction that logs does not block a rekey', () async {
+    final File file = File(p.join(at('db'), 'app.log'));
+    file.parent.createSync();
+    ReaxDB db = await ReaxDB.open(
+      path: at('db'),
+      background: true,
+      logLevel: LogLevel.info,
+      logOutputs: <LogOutput>[FileLogOutput(file.path)],
+    );
+    final Completer<void> started = Completer<void>();
+    final ReaxDB old = db;
+    final Future<void> transaction = db.transaction((ReaxTransaction tx) async {
+      await tx.put('a', 1);
+      started.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await old.logger.info('from the transaction');
+      await tx.put('b', 2);
+    });
+    await started.future;
+    final Future<ReaxDB> rekeyed = db.rekey(const EncryptionConfig.none());
+    await transaction.timeout(const Duration(seconds: 10));
+    db = await rekeyed.timeout(const Duration(seconds: 10));
+    expect(await db.get<int>('b'), 2);
+    await db.close();
+    expect(file.readAsStringSync(), contains('from the transaction'));
+  });
+
+  test('close does not wait for a log output that never answers', () async {
+    final ReaxDB db = await ReaxDB.open(
+      path: at('db'),
+      logLevel: LogLevel.info,
+      logOutputs: <LogOutput>[],
+    );
+    db.logger.addOutput(_StuckOutput());
+    await db.close().timeout(const Duration(seconds: 10));
+  });
+
+  test('a query that stops early loads few documents', () async {
+    final ReaxDB db = await ReaxDB.open(path: at('db'));
+    await db.createIndex('u', <String>['email']);
+    await db.putBatch(<String, Object?>{
+      for (int i = 0; i < 1000; i++) 'u:$i': <String, dynamic>{'email': '$i'},
+    });
+    await db.close();
+    final ReaxDB again = await ReaxDB.open(path: at('db'));
+    final List<String> emails = <String>[for (int i = 0; i < 200; i++) '$i'];
+    final int before = again.cacheStats.misses;
+    await again.query('u').whereIn('email', emails).findOne();
+    expect(again.cacheStats.misses - before, 1);
+    expect(
+      await again.query('u').whereIn('email', emails).limit(150).find(),
+      hasLength(150),
+    );
+    // Values out of order, repeated, and absent.
+    expect(
+      <Object?>[
+        for (final Map<String, dynamic> d
+            in await again
+                .query('u')
+                .whereIn('email', <String>['9', 'none', '3', '9', '500'])
+                .limit(10)
+                .find())
+          d['email'],
+      ],
+      <String>['9', '3', '500'],
+    );
+    await again.close();
+  });
+
+  test('query.update reads each document once', () async {
+    final ReaxDB db = await ReaxDB.open(path: at('db'));
+    await db.put('u:1', <String, dynamic>{
+      'n': 1,
+    }, ttl: const Duration(days: 1));
+    await db.put('u:2', <String, dynamic>{'n': 1});
+    expect(await db.query('u').update(<String, dynamic>{'n': 2}), 2);
+    final List<ReaxEntry<Object?>> entries = await db
+        .scanPrefix<Object?>('u:')
+        .toList();
+    expect(entries.first.expiresAt, isNotNull);
+    expect(entries.last.expiresAt, isNull);
+    for (final ReaxEntry<Object?> e in entries) {
+      expect(e.value, <String, dynamic>{'n': 2});
+    }
+    await db.close();
+  });
+
+  for (final SyncMode mode in SyncMode.values) {
+    test('a kill during a flush keeps the newest values ($mode)', () async {
+      final ReaxDB db = await ReaxDB.open(path: at('db'), syncMode: mode);
+      await db.put('k', 'old');
+      await db.put('gone', 'x');
+      await db.put('big', 'v' * 70000); // Past the buffer: in the log.
+      await db.transaction((ReaxTransaction tx) async {
+        await tx.put('k', 'new');
+        await tx.put('t', 'new');
+      });
+      await db.delete('gone');
+      // Killed at every step between the new table and the end of the flush.
+      int copies = 0;
+      bool installed = false;
+      IoFaults.hook = (IoOp op, String path, int length) {
+        if (op == IoOp.manifestRename) installed = true;
+        if (installed) {
+          final Directory to = Directory(at('copy${copies++}'));
+          for (final File f in Directory(
+            at('db'),
+          ).listSync(recursive: true).whereType<File>()) {
+            if (p.basename(f.path).startsWith('LOCK')) continue;
+            final String name = p.relative(f.path, from: at('db'));
+            File(p.join(to.path, name)).createSync(recursive: true);
+            f.copySync(p.join(to.path, name));
+          }
+        }
+        return null;
+      };
+      await db.flush();
+      IoFaults.hook = null;
+      await db.close();
+      expect(copies, greaterThan(1));
+      for (int i = 0; i < copies; i++) {
+        final ReaxDB copy = await ReaxDB.open(path: at('copy$i'));
+        expect(await copy.get<String>('k'), 'new', reason: 'copy $i');
+        expect(await copy.get<String>('t'), 'new', reason: 'copy $i');
+        expect(await copy.get<String>('gone'), isNull, reason: 'copy $i');
+        await copy.close();
+      }
+    });
+  }
 }

@@ -53,7 +53,9 @@ class FileLogOutput extends LogOutput {
       return _sink.flush();
     });
     _tail = done.then((_) {}, onError: (Object _) {});
-    return done;
+    // While the file is released nobody can wait for the record: whoever
+    // does may be what the release itself is waiting for.
+    return _released == null ? done : Future<void>.value();
   }
 
   @override
