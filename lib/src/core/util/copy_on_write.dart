@@ -95,15 +95,30 @@ final class CopyOnWriteMap extends MapBase<String, dynamic> {
     return _mine.remove(key);
   }
 
-  /// By the map itself, which removes each entry before it asks about the
-  /// next one.
+  /// By the map itself. It removes each entry before it asks about the next
+  /// one, or all of them at the end when compiled for the web, so what counts
+  /// as a change is what is gone.
   @override
-  void removeWhere(bool Function(String key, dynamic value) test) =>
-      _mine.removeWhere((String key, dynamic value) {
-        final bool remove = test(key, value);
-        if (remove) _changes++;
-        return remove;
+  void removeWhere(bool Function(String key, dynamic value) test) {
+    final Map<String, dynamic> mine = _mine;
+    int length = mine.length;
+    void count() {
+      if (mine.length != length) _changes++;
+    }
+
+    try {
+      mine.removeWhere((String key, dynamic value) {
+        count();
+        try {
+          return test(key, value);
+        } finally {
+          length = mine.length;
+        }
       });
+    } finally {
+      count();
+    }
+  }
 
   @override
   void clear() {
