@@ -121,13 +121,14 @@ final class MemoryEngine implements DatabaseEngine {
     if (limit != null && limit <= 0) {
       return const Stream<List<KeyValue>>.empty();
     }
-    return _read(<MemTableCursor>[
+    return _read(
       table.openCursor(
         startKey == null ? null : ByteKey(startKey),
         endKey == null ? null : ByteKey(endKey),
         reverse: reverse,
       ),
-    ], limit: limit);
+      limit: limit,
+    );
   }
 
   @override
@@ -136,16 +137,20 @@ final class MemoryEngine implements DatabaseEngine {
     int? limitHint,
   }) async* {
     _ensureOpen();
-    yield* _read(<MemTableCursor>[
-      for (final KeyRange range in ranges)
-        table.openCursor(ByteKey(range.start), ByteKey(range.end)),
-    ], first: limitHint);
+    final MemTableRanges snapshot = table.openRanges(ranges);
+    try {
+      for (int i = 0; i < ranges.length; i++) {
+        yield* _read(snapshot.takeNext(), first: limitHint);
+      }
+    } finally {
+      snapshot.close();
+    }
   }
 
-  /// The entries of [cursors], one after the other and never in the same
-  /// list, up to [limit]. The first list has at most [first].
+  /// The entries of [cursor], up to [limit]. The first list has at most
+  /// [first].
   static Stream<List<KeyValue>> _read(
-    List<MemTableCursor> cursors, {
+    MemTableCursor cursor, {
     int? limit,
     int? first,
   }) async* {
@@ -154,24 +159,20 @@ final class MemoryEngine implements DatabaseEngine {
         ? first
         : memtableChunkEntries;
     try {
-      for (final MemTableCursor cursor in cursors) {
-        while (true) {
-          final List<KeyValue> entries = <KeyValue>[];
-          while (entries.length < size && left != 0) {
-            final MapEntry<ByteKey, MemTableValue>? entry = cursor.next();
-            if (entry == null) break;
-            entries.add(KeyValue(entry.key.bytes, entry.value.value!));
-            left--;
-          }
-          if (entries.isEmpty) break;
-          yield entries;
-          size = memtableChunkEntries;
+      while (true) {
+        final List<KeyValue> entries = <KeyValue>[];
+        while (entries.length < size && left != 0) {
+          final MapEntry<ByteKey, MemTableValue>? entry = cursor.next();
+          if (entry == null) break;
+          entries.add(KeyValue(entry.key.bytes, entry.value.value!));
+          left--;
         }
+        if (entries.isEmpty) return;
+        yield entries;
+        size = memtableChunkEntries;
       }
     } finally {
-      for (final MemTableCursor cursor in cursors) {
-        cursor.close();
-      }
+      cursor.close();
     }
   }
 
