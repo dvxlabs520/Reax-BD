@@ -1,6 +1,10 @@
 /// String comparison in code point order.
 library;
 
+import 'dart:convert';
+
+import 'utf8.dart';
+
 /// Compares [a] and [b] by code point, which is the order of their UTF-8
 /// bytes, and so the order the storage engine and the index encoding use.
 ///
@@ -21,3 +25,19 @@ int compareCodePoints(String a, String b) {
   }
   return a.length - b.length;
 }
+
+/// [compareCodePoints] for strings that may hold half of a surrogate pair.
+///
+/// UTF-8 replaces it with U+FFFD, so that is its place in the encoding of an
+/// index, and in this order too. Strings that differ only in what was
+/// replaced still are different: those are compared as they are.
+int compareEncodedOrder(String a, String b) {
+  if (hasLoneSurrogate(a) || hasLoneSurrogate(b)) {
+    final int encoded = compareCodePoints(_wellFormed(a), _wellFormed(b));
+    if (encoded != 0) return encoded;
+  }
+  return compareCodePoints(a, b);
+}
+
+String _wellFormed(String text) =>
+    utf8.decode(utf8.encode('.$text')).substring(1);

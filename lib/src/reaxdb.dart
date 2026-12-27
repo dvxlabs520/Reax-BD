@@ -480,7 +480,8 @@ final class ReaxDB {
         );
 
         final _FacadeCommitPipeline pipeline = _FacadeCommitPipeline();
-        final ReaxDB db = ReaxDB._(
+        late final ReaxDB opened;
+        final ReaxDB db = opened = ReaxDB._(
           path: canonical,
           storage: storage,
           cache: cache,
@@ -497,6 +498,7 @@ final class ReaxDB {
             decodeLiveDocument: (Uint8List key, Uint8List bytes) =>
                 _decodeDocumentWith(engine, bytes, key, live: true),
             exclusive: pipeline.exclusive,
+            onExpired: (List<String> keys) => opened._reclaimLater(keys),
           ),
           encryption: engine,
           hub: ChangeStreamHub(maxBufferedEvents: changeStreamBufferSize),
@@ -1753,6 +1755,26 @@ final class ReaxDB {
     for (final String key in keys) _Mutation.deleteIfExpired(key),
   ]);
 
+  /// [_reclaimExpired] once the write in progress, which found [keys], is
+  /// done. A failure changes nothing: whoever finds them next tries again.
+  void _reclaimLater(List<String> keys) {
+    if (_closed || _closing) return;
+    unawaited(
+      _track(() async {
+        for (int i = 0; i < keys.length; i += _reclaimBatchSize) {
+          await _reclaimExpired(
+            keys.sublist(
+              i,
+              i + _reclaimBatchSize > keys.length
+                  ? keys.length
+                  : i + _reclaimBatchSize,
+            ),
+          );
+        }
+      }).then<void>((_) {}, onError: (Object _) {}),
+    );
+  }
+
   /// Removes every entry whose TTL has elapsed and returns how many were
   /// reclaimed. Expired entries already read as absent; this reclaims their
   /// storage eagerly instead of waiting for the next read of each key.
@@ -2776,6 +2798,7 @@ final class _FacadeDocumentStore implements DocumentStore {
   ) {
     final MemoryStore? memory = _db._memory;
     if (memory == null) return false;
+    _db._ensureOpen();
     final String prefix = '$collection:';
     memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), DateTime.now(), (
       String key,
@@ -2799,6 +2822,7 @@ final class _FacadeDocumentStore implements DocumentStore {
   List<DocumentRecord>? getDocumentsNow(String collection, List<String> ids) {
     final MemoryStore? memory = _db._memory;
     if (memory == null) return null;
+    _db._ensureOpen();
     final DateTime now = DateTime.now();
     final List<DocumentRecord> out = <DocumentRecord>[];
     for (final String id in ids) {

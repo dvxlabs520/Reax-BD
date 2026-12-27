@@ -399,8 +399,8 @@ int compareValues(dynamic a, dynamic b) {
   );
   if (encoded != 0) return encoded;
   // Equal encodings are equal values, except for integers beyond 2^53
-  // that round to the same double; break those ties exactly, inside lists
-  // and maps too.
+  // that round to the same double, and strings with half of a surrogate
+  // pair; break those ties exactly, inside lists and maps too.
   return _compareExactTies(a, b);
 }
 
@@ -435,8 +435,28 @@ int? _compareScalars(dynamic a, dynamic b) {
       if (dx > dy) return 1;
       return _compareNumbersExactly(x, y);
     default:
-      return compareCodePoints(a as String, b as String);
+      return _compareStrings(a as String, b as String);
   }
+}
+
+int _compareStrings(String a, String b) {
+  // Most comparisons are settled by two ordinary characters. Only when half
+  // of a surrogate pair may be involved is the rest of the string looked at.
+  final int length = a.length < b.length ? a.length : b.length;
+  for (int i = 0; i < length; i++) {
+    final int x = a.codeUnitAt(i);
+    final int y = b.codeUnitAt(i);
+    if (x == y) continue;
+    if (x < 0xD800 && y < 0xD800) return x - y;
+    return compareEncodedOrder(a, b);
+  }
+  // One is the beginning of the other, unless it cuts a surrogate pair.
+  if (a.length == b.length ||
+      length == 0 ||
+      a.codeUnitAt(length - 1) & 0xF800 != 0xD800) {
+    return a.length - b.length;
+  }
+  return compareEncodedOrder(a, b);
 }
 
 int _scalarRank(dynamic value) {
@@ -449,6 +469,7 @@ int _scalarRank(dynamic value) {
 
 int _compareExactTies(dynamic a, dynamic b) {
   if (a is num && b is num) return _compareNumbersExactly(a, b);
+  if (a is String && b is String) return compareCodePoints(a, b);
   if (a is List && b is List) {
     for (int i = 0; i < a.length && i < b.length; i++) {
       final int c = _compareExactTies(a[i], b[i]);
@@ -457,10 +478,13 @@ int _compareExactTies(dynamic a, dynamic b) {
     return 0;
   }
   if (a is Map && b is Map) {
-    final List<String> keys = a.keys.map((dynamic k) => k.toString()).toList()
+    final List<String> keysA = a.keys.map((dynamic k) => k.toString()).toList()
       ..sort();
-    for (final String key in keys) {
-      final int c = _compareExactTies(a[key], b[key]);
+    final List<String> keysB = b.keys.map((dynamic k) => k.toString()).toList()
+      ..sort();
+    for (int i = 0; i < keysA.length && i < keysB.length; i++) {
+      int c = compareCodePoints(keysA[i], keysB[i]);
+      if (c == 0) c = _compareExactTies(a[keysA[i]], b[keysB[i]]);
       if (c != 0) return c;
     }
   }
@@ -485,15 +509,22 @@ int _compareNumbersExactly(num a, num b) {
 /// Whether the index encoding of [value] is exact, so a bound on it can be
 /// used as written. Numbers of magnitude 2^53 and above are not: 2^53
 /// itself is representable, but 2^53 + 1 encodes the same. Nor is a string
-/// with half of a surrogate pair, which UTF-8 replaces.
+/// with half of a surrogate pair, which UTF-8 replaces with U+FFFD, or with
+/// that character.
 bool isExactlyEncodable(dynamic value) {
   if (value is int) return value > -_maxExactInt && value < _maxExactInt;
   if (value is double) return !(value.abs() >= _maxExactInt);
-  if (value is String) return !hasLoneSurrogate(value);
+  if (value is String) return _isExact(value);
   if (value is List) return value.every(isExactlyEncodable);
-  if (value is Map) return value.values.every(isExactlyEncodable);
+  if (value is Map) {
+    return value.values.every(isExactlyEncodable) &&
+        value.keys.every((dynamic key) => _isExact(key.toString()));
+  }
   return true;
 }
+
+bool _isExact(String text) =>
+    !text.contains('\uFFFD') && !hasLoneSurrogate(text);
 
 const int _maxExactInt = 9007199254740992; // 2^53
 
@@ -565,6 +596,23 @@ final class IndexKeyCodec {
     out.addByte(0x00);
     out.add(utf8.encode(definition.fieldSpec));
     return out.toBytes();
+  }
+
+  /// Where the values of the posting [key] of [definition] end and its
+  /// document id begins, or -1 when one of them is null. [headLength] is the
+  /// length of its [entryHead].
+  static int endOfValues(
+    IndexDefinition definition,
+    Uint8List key,
+    int headLength,
+  ) {
+    int offset = headLength;
+    for (int i = 0; i < definition.fields.length; i++) {
+      final int next = IndexValueCodec.skipValue(key, offset);
+      if (key[offset] == IndexValueCodec.tagNull) return -1;
+      offset = next;
+    }
+    return offset;
   }
 
   /// Extracts the document id from posting key [key] of [definition].

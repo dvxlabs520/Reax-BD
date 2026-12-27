@@ -106,6 +106,10 @@ Queries and values:
   value to another during the query.
 - `avg` and `sum` do not overflow, and joins and indexes compare integers
   beyond 2^53 exactly.
+- Strings with half of a surrogate pair have the same place in a range with an
+  index and without one.
+- With `keepInMemory`, a query run after `close()` throws
+  `DatabaseClosedException`. It gave an empty result.
 - `aggregate(distinct)` takes linear time, `limit` accepts any value, and a
   document with an empty id is indexed.
 - `compareAndSwap` accepts typed literals such as `{'v': 1}`;
