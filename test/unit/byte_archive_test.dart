@@ -121,8 +121,11 @@ void main() {
           throwsA(isA<DatabaseLockedException>()),
         );
         expect(await db.exists('users:1'), isTrue);
+        expect(await ReaxDB.databaseExists(at('a')), isTrue);
         await db.close();
+        expect(await ReaxDB.databaseExists(at('a')), isTrue);
         expect(await ReaxDB.deleteDatabase(at('a')), isTrue);
+        expect(await ReaxDB.databaseExists(at('a')), isFalse);
         expect(await namesIn(root), isEmpty);
         expect(await ReaxDB.deleteDatabase(at('a')), isFalse);
         expect(await ReaxDB.deleteDatabase(at('never')), isFalse);

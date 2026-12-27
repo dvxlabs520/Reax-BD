@@ -2475,6 +2475,12 @@ final class ReaxDB {
     ),
   );
 
+  /// Whether there is a database at [path], open or not.
+  ///
+  /// One written by ReaxDB 1.x does not count: see [inspect1x].
+  static Future<bool> databaseExists(String path) =>
+      _guardIo(path, () => databaseHost.databaseExists(path));
+
   /// Deletes the database at [path] with everything in it, for good.
   ///
   /// Returns false when there is no database there. Throws
