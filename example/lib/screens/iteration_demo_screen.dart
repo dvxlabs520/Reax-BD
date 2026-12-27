@@ -115,8 +115,8 @@ class _IterationBodyState extends State<_IterationBody> {
 
   Future<void> _scanPrefix() => _run(() async {
     _console.section('scanPrefix("city:")');
-    await for (final ReaxEntry<Map<String, dynamic>> entry in widget.db
-        .scanPrefix<Map<String, dynamic>>('city:', limit: 6)) {
+    await for (final ReaxEntry<Map<String, dynamic>> entry
+        in widget.db.scanPrefix<Map<String, dynamic>>('city:', limit: 6)) {
       _console.info('${entry.key} -> ${entry.value['population']}');
     }
     _console.success('Six entries, in key order, all under the prefix.');
@@ -141,14 +141,9 @@ class _IterationBodyState extends State<_IterationBody> {
 
   Future<void> _reverse() => _run(() async {
     _console.section('scan(startKey: "city:", reverse: true, limit: 3)');
-    final List<ReaxEntry<Map<String, dynamic>>> last =
-        await widget.db
-            .scan<Map<String, dynamic>>(
-              startKey: 'city:',
-              reverse: true,
-              limit: 3,
-            )
-            .toList();
+    final List<ReaxEntry<Map<String, dynamic>>> last = await widget.db
+        .scan<Map<String, dynamic>>(startKey: 'city:', reverse: true, limit: 3)
+        .toList();
     for (final ReaxEntry<Map<String, dynamic>> entry in last) {
       _console.info(entry.key);
     }
@@ -160,8 +155,8 @@ class _IterationBodyState extends State<_IterationBody> {
     int total = 0;
     int biggest = 0;
     String biggestName = '';
-    await for (final ReaxEntry<Map<String, dynamic>> entry in widget.db
-        .scanPrefix<Map<String, dynamic>>('city:')) {
+    await for (final ReaxEntry<Map<String, dynamic>> entry
+        in widget.db.scanPrefix<Map<String, dynamic>>('city:')) {
       final int population = entry.value['population'] as int;
       total += population;
       if (population > biggest) {

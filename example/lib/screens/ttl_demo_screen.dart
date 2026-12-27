@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
 import '../services/database_service.dart';
+import '../theme.dart';
 import '../widgets/action_button.dart';
 import '../widgets/console_widget.dart';
 import '../widgets/demo_scaffold.dart';
@@ -73,8 +74,9 @@ class _TtlBodyState extends State<_TtlBody> {
 
   Future<void> _refresh() async {
     if (widget.db.isClosed) return;
-    final List<ReaxEntry<Map<String, dynamic>>> live =
-        await widget.db.scanPrefix<Map<String, dynamic>>('session:').toList();
+    final List<ReaxEntry<Map<String, dynamic>>> live = await widget.db
+        .scanPrefix<Map<String, dynamic>>('session:')
+        .toList();
     if (!mounted) return;
     setState(() => _live = live);
   }
@@ -173,7 +175,7 @@ class _TtlBodyState extends State<_TtlBody> {
                           Expanded(
                             child: Text(
                               entry.key,
-                              style: const TextStyle(fontFamily: 'monospace'),
+                              style: const TextStyle(fontFamily: monoFont),
                             ),
                           ),
                           Text(

@@ -82,21 +82,14 @@ class _ChatBodyState extends State<_ChatBody> {
   }
 
   Future<void> _loadTail() async {
-    final List<ReaxEntry<Map<String, dynamic>>> tail =
-        await widget.db
-            .scanPrefix<Map<String, dynamic>>(
-              'message:',
-              reverse: true,
-              limit: 50,
-            )
-            .toList();
+    final List<ReaxEntry<Map<String, dynamic>>> tail = await widget.db
+        .scanPrefix<Map<String, dynamic>>('message:', reverse: true, limit: 50)
+        .toList();
     if (!mounted) return;
     setState(
-      () =>
-          _messages =
-              tail.reversed
-                  .map((ReaxEntry<Map<String, dynamic>> e) => e.value)
-                  .toList(),
+      () => _messages = tail.reversed
+          .map((ReaxEntry<Map<String, dynamic>> e) => e.value)
+          .toList(),
     );
     _scrollToEnd();
   }
@@ -174,9 +167,8 @@ class _ChatBodyState extends State<_ChatBody> {
                     ),
                   ],
                   selected: <String>{_sender},
-                  onSelectionChanged:
-                      (Set<String> selection) =>
-                          setState(() => _sender = selection.first),
+                  onSelectionChanged: (Set<String> selection) =>
+                      setState(() => _sender = selection.first),
                 ),
               ),
               IconButton(
@@ -188,50 +180,49 @@ class _ChatBodyState extends State<_ChatBody> {
           ),
         ),
         Expanded(
-          child:
-              _messages.isEmpty
-                  ? const Center(child: Text('No messages yet.'))
-                  : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _messages.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final Map<String, dynamic> message = _messages[index];
-                      final bool mine = message['sender'] == _sender;
-                      return Align(
-                        alignment:
-                            mine ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.72,
-                          ),
-                          decoration: BoxDecoration(
-                            color:
-                                mine
-                                    ? theme.colorScheme.primaryContainer
-                                    : theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                message['sender'] as String? ?? '',
-                                style: theme.textTheme.labelSmall,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(message['text'] as String? ?? ''),
-                            ],
-                          ),
+          child: _messages.isEmpty
+              ? const Center(child: Text('No messages yet.'))
+              : ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _messages.length,
+                  itemBuilder: (BuildContext context, int index) {
+                    final Map<String, dynamic> message = _messages[index];
+                    final bool mine = message['sender'] == _sender;
+                    return Align(
+                      alignment: mine
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
                         ),
-                      );
-                    },
-                  ),
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.72,
+                        ),
+                        decoration: BoxDecoration(
+                          color: mine
+                              ? theme.colorScheme.primaryContainer
+                              : theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              message['sender'] as String? ?? '',
+                              style: theme.textTheme.labelSmall,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(message['text'] as String? ?? ''),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -240,10 +231,7 @@ class _ChatBodyState extends State<_ChatBody> {
               Expanded(
                 child: TextField(
                   controller: _controller,
-                  decoration: const InputDecoration(
-                    hintText: 'Type a message',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(hintText: 'Type a message'),
                   onSubmitted: _send,
                 ),
               ),

@@ -4,50 +4,26 @@
 // database code the demos are built from is exercised in
 // `database_service_test.dart`.
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:reaxdb_example/main.dart';
+import 'package:reaxdb_example/widgets/code_block.dart';
 import 'package:reaxdb_example/widgets/console_widget.dart';
 import 'package:reaxdb_example/widgets/demo_scaffold.dart';
 import 'package:reaxdb_example/widgets/stats_card.dart';
 
 void main() {
-  group('catalogue', () {
-    testWidgets('lists the demos', (WidgetTester tester) async {
-      await tester.pumpWidget(const ReaxDBExampleApp());
-      await tester.pump();
-
-      expect(find.text('ReaxDB Example'), findsOneWidget);
-      expect(find.text('Overview'), findsOneWidget);
-      expect(find.text('Typed collections'), findsOneWidget);
-      expect(find.byType(ListTile), findsWidgets);
-    });
-
-    testWidgets('every demo has a summary and an API line', (
-      WidgetTester tester,
-    ) async {
-      await tester.pumpWidget(const ReaxDBExampleApp());
-      await tester.pump();
-
-      for (final Demo demo in demos) {
-        expect(demo.summary, isNotEmpty, reason: demo.title);
-        expect(demo.api, isNotEmpty, reason: demo.title);
-      }
-      expect(demos, hasLength(13));
-    });
-
-    testWidgets('scrolls to the last demo', (WidgetTester tester) async {
-      await tester.pumpWidget(const ReaxDBExampleApp());
-      await tester.pump();
-
-      await tester.dragUntilVisible(
-        find.text('Chat'),
-        find.byType(ListView),
-        const Offset(0, -200),
-      );
-      expect(find.text('Chat'), findsOneWidget);
-    });
+  test('every demo has a name of its own and a summary', () {
+    expect(demos, hasLength(13));
+    expect(demos.map((Demo demo) => demo.title).toSet(), hasLength(13));
+    for (final Demo demo in demos) {
+      expect(demo.summary, isNotEmpty, reason: demo.title);
+    }
+    for (final DemoGroup group in DemoGroup.values) {
+      expect(demos.where((Demo demo) => demo.group == group), isNotEmpty);
+    }
   });
 
   group('ConsoleController', () {
@@ -136,6 +112,55 @@ void main() {
       expect(find.text('already open'), findsOneWidget);
     });
 
+    testWidgets('a wide DemoScaffold has the code next to the demo', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: DemoScaffold(
+            title: 'Iteration',
+            description: 'Ordered iteration over the key space.',
+            snippet: '// Every city\nfinal n = 42;',
+            child: SizedBox.shrink(),
+          ),
+        ),
+      );
+      expect(find.text('Show the code'), findsNothing);
+      expect(find.text('// Every city\nfinal n = 42;'), findsOneWidget);
+    });
+
+    testWidgets('CodeBlock copies its code', (WidgetTester tester) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied =
+                (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: CodeBlock(code: "\nawait db.get('a');\n")),
+        ),
+      );
+      await tester.tap(find.byTooltip('Copy the code'));
+      await tester.pump();
+      expect(copied, "await db.get('a');");
+      expect(find.text('Code copied'), findsOneWidget);
+    });
+
     testWidgets('DemoScaffold shows the description and the snippet', (
       WidgetTester tester,
     ) async {
@@ -155,7 +180,14 @@ void main() {
         find.text('Ordered iteration over the key space.'),
         findsOneWidget,
       );
-      expect(find.text("await db.scanPrefix('city:');"), findsOneWidget);
+      final Finder code = find.text("await db.scanPrefix('city:');");
+      expect(code, findsNothing);
+      await tester.tap(find.text('Show the code'));
+      await tester.pumpAndSettle();
+      expect(code, findsOneWidget);
+      await tester.tap(find.text('Hide the code'));
+      await tester.pumpAndSettle();
+      expect(code, findsNothing);
     });
   });
 }

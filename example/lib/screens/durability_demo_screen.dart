@@ -153,13 +153,12 @@ await db.put('payment:1', receipt, sync: SyncMode.full);
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final double slowest =
-        _measurements.isEmpty
-            ? 1
-            : _measurements
-                .map((_Measurement m) => m.microseconds)
-                .reduce((int a, int b) => a > b ? a : b)
-                .toDouble();
+    final double slowest = _measurements.isEmpty
+        ? 1
+        : _measurements
+              .map((_Measurement m) => m.microseconds)
+              .reduce((int a, int b) => a > b ? a : b)
+              .toDouble();
 
     return DemoScaffold(
       title: 'Durability modes',

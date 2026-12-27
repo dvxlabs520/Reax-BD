@@ -263,44 +263,43 @@ class _CollectionBodyState extends State<_CollectionBody> {
           ),
         ),
         Expanded(
-          child:
-              _results.isEmpty
-                  ? const Center(
-                    child: Text('No employees match. Hire someone first.'),
-                  )
-                  : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: _results.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final Employee employee = _results[index];
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            child: Text(employee.name.characters.first),
-                          ),
-                          title: Text(employee.name),
-                          subtitle: Text(
-                            '${employee.department} — hired '
-                            '${employee.hiredAt.toIso8601String().substring(0, 10)}',
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Text(
-                                '${(employee.salary / 1000).round()}k',
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline),
-                                onPressed: () => _employees.delete(employee.id),
-                              ),
-                            ],
-                          ),
+          child: _results.isEmpty
+              ? const Center(
+                  child: Text('No employees match. Hire someone first.'),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  itemCount: _results.length,
+                  itemBuilder: (BuildContext context, int index) {
+                    final Employee employee = _results[index];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          child: Text(employee.name.characters.first),
                         ),
-                      );
-                    },
-                  ),
+                        title: Text(employee.name),
+                        subtitle: Text(
+                          '${employee.department}, hired '
+                          '${employee.hiredAt.toIso8601String().substring(0, 10)}',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              '${(employee.salary / 1000).round()}k',
+                              style: theme.textTheme.titleMedium,
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => _employees.delete(employee.id),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );

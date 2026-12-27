@@ -189,6 +189,7 @@ class _SpeedBodyState extends State<_SpeedBody> {
         if (_error case final Object error) ErrorCard(error: error),
         for (final _Result result in _results)
           Card(
+            margin: const EdgeInsets.only(top: 8),
             child: ListTile(
               title: Text(result.what),
               subtitle: Text(

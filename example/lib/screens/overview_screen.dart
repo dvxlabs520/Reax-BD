@@ -27,7 +27,7 @@ await db.compact();  // reclaim space from overwritten keys
   @override
   Widget build(BuildContext context) {
     return DatabaseDemoScaffold(
-      title: 'Overview',
+      title: 'Look inside',
       description:
           'Everything an open ReaxDB database reports about itself. The '
           'counters below are live: write some entries and watch the memtable '
@@ -154,8 +154,8 @@ class _OverviewBodyState extends State<_OverviewBody> {
       schemaVersion: 2,
       onUpgrade: (int from, int to, ReaxDB db) async {
         _console.info('onUpgrade($from -> $to) running.');
-        await for (final ReaxEntry<Map<String, dynamic>> entry in db
-            .scanPrefix<Map<String, dynamic>>('profile:')) {
+        await for (final ReaxEntry<Map<String, dynamic>> entry
+            in db.scanPrefix<Map<String, dynamic>>('profile:')) {
           await db.put(entry.key, <String, dynamic>{
             ...entry.value,
             'displayName': entry.value['name'],

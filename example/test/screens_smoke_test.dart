@@ -13,6 +13,9 @@ import 'package:reaxdb_example/screens/iteration_demo_screen.dart';
 import 'package:reaxdb_example/screens/live_query_demo_screen.dart';
 import 'package:reaxdb_example/screens/speed_demo_screen.dart';
 import 'package:reaxdb_example/services/database_service.dart';
+import 'package:reaxdb_example/services/database_turn.dart';
+import 'package:reaxdb_example/theme.dart';
+import 'package:reaxdb_example/widgets/key_space.dart';
 
 /// Alternates fake-async frames with real event-loop turns so file I/O
 /// started by a screen can finish while the widget tree keeps rendering.
@@ -41,6 +44,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('reaxdb_example_screens');
     DatabaseService.documentsPath = () async => root.path;
+    DatabaseTurn.reset();
   });
 
   tearDown(() async {
@@ -212,6 +216,110 @@ void main() {
     },
   );
 
+  /// The keys shown by [KeySpace], from top to bottom.
+  List<String> keysShown(WidgetTester tester) {
+    final List<(double, String)> rows = <(double, String)>[
+      for (final Element row
+          in find
+              .descendant(
+                of: find.byType(KeySpace),
+                matching: find.byType(AnimatedPositioned),
+              )
+              .evaluate())
+        (
+          (row.widget as AnimatedPositioned).top!,
+          (row.widget.key! as ValueKey<String>).value,
+        ),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    return <String>[for (final (_, String key) in rows) key];
+  }
+
+  testWidgets(
+    timeout: const Timeout(Duration(minutes: 1)),
+    'the catalogue saves records in order and keeps them',
+    (WidgetTester tester) async {
+      phone(tester);
+      await tester.pumpWidget(const ReaxDBExampleApp());
+      await settleUntil(tester, () => keysShown(tester).length == 6);
+
+      // Enough to go around every record it knows.
+      for (int i = 0; i < 12; i++) {
+        final List<String> before = keysShown(tester);
+        await tester.tap(find.text('Save a record'));
+        await settleUntil(
+          tester,
+          () =>
+              keysShown(tester).join() != before.join() &&
+              tester
+                      .widget<FilledButton>(find.byType(FilledButton))
+                      .onPressed !=
+                  null,
+        );
+        final List<String> keys = keysShown(tester);
+        expect(keys, <String>[...keys]..sort());
+        expect(keys, hasLength(6));
+      }
+      expect(find.textContaining(' ms'), findsOneWidget);
+      final List<String> last = keysShown(tester);
+      await unmount(tester);
+
+      await tester.pumpWidget(const ReaxDBExampleApp());
+      await settleUntil(tester, () => keysShown(tester).isNotEmpty);
+      expect(keysShown(tester), last);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    timeout: const Timeout(Duration(minutes: 1)),
+    'a phone opens each demo as a page, a wide window next to the list',
+    (WidgetTester tester) async {
+      phone(tester);
+      await tester.pumpWidget(const ReaxDBExampleApp());
+      await tester.dragUntilVisible(
+        find.text('Chat'),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await settle(tester, rounds: 40);
+      await tester.tap(find.text('Chat'));
+      await settleUntil(tester, () => shows(find.text('No messages yet.')));
+      await tester.pageBack();
+      await settle(tester, rounds: 60);
+      expect(find.text('Small apps'), findsOneWidget);
+      await unmount(tester);
+
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpWidget(const ReaxDBExampleApp());
+      await settle(tester, rounds: 40);
+      expect(find.byType(KeySpace), findsOneWidget);
+      // Away and straight back: the database of the first visit is still
+      // closing when the second one asks for it.
+      for (final String title in <String>[
+        'Live queries',
+        'Chat',
+        'Live queries',
+        'Key/value basics',
+        'Todo list',
+        'Key/value basics',
+      ]) {
+        await tester.tap(find.text(title).first);
+        await settle(tester, rounds: 3);
+      }
+      await settleUntil(tester, () => shows(find.text('Put')));
+      await tester.tap(find.text('Live queries').first);
+      await settleUntil(
+        tester,
+        () => shows(find.text('No contacts here yet.')),
+      );
+      expect(find.text('Chat'), findsOneWidget);
+      await tester.tap(find.text('ReaxDB example'));
+      await settleUntil(tester, () => keysShown(tester).isNotEmpty);
+      await unmount(tester);
+    },
+  );
+
   for (final Demo demo in demos) {
     testWidgets(
       timeout: const Timeout(Duration(minutes: 1)),
@@ -224,7 +332,10 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         await tester.pumpWidget(
-          MaterialApp(home: Builder(builder: demo.builder)),
+          MaterialApp(
+            theme: exampleTheme(Brightness.dark),
+            home: Builder(builder: demo.builder),
+          ),
         );
         await settle(tester);
 

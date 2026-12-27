@@ -5,6 +5,16 @@ homepage: https://github.com/dvxlabs520/Reax-BD
 repository: https://github.com/dvxlabs520/Reax-BD
 issue_tracker: https://github.com/dvxlabs520/Reax-BD/issues
 
+screenshots:
+  - description: Records take their place in key order as they are saved.
+    path: doc/screenshots/home.png
+  - description: A contact list that a query keeps up to date.
+    path: doc/screenshots/live_queries.png
+  - description: A transfer between two accounts, in one transaction.
+    path: doc/screenshots/transactions.png
+  - description: The example app on a desktop, with the code of each demo.
+    path: doc/screenshots/desktop.png
+
 topics:
   - database
   - nosql

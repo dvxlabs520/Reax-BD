@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
+import '../services/database_turn.dart';
+import 'code_block.dart';
+
 /// The page layout shared by every demo: a title, a short explanation, the
 /// snippet the demo is built from, and the demo itself.
 class DemoScaffold extends StatelessWidget {
@@ -34,41 +37,73 @@ class DemoScaffold extends StatelessWidget {
   /// pass false and manage their own scrolling.
   final bool scrollable;
 
+  /// The width from which the code fits next to the demo.
+  static const double _wide = 1000;
+
   @override
   Widget build(BuildContext context) {
-    final Widget header = Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(description, style: Theme.of(context).textTheme.bodyMedium),
-          // Pages whose body is a list keep the snippet collapsed, so the
-          // list itself gets the screen.
-          SnippetTile(code: snippet, initiallyExpanded: scrollable),
-        ],
-      ),
+    final Widget text = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 640),
+      child: Text(description, style: Theme.of(context).textTheme.bodyLarge),
     );
-
     return Scaffold(
       appBar: AppBar(title: Text(title), actions: actions),
-      body:
-          scrollable
-              ? SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    header,
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                      child: child,
-                    ),
-                  ],
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints size) {
+            if (size.maxWidth < _wide) {
+              return _demo(<Widget>[text, SnippetTile(code: snippet)]);
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(flex: 6, child: _demo(<Widget>[text])),
+                Expanded(
+                  flex: 5,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(8, 8, 24, 24),
+                    child: CodeBlock(code: snippet),
+                  ),
                 ),
-              )
-              : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[header, Expanded(child: child)],
-              ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// The demo itself, under [header].
+  Widget _demo(List<Widget> header) {
+    final Widget top = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: header,
+      ),
+    );
+    if (!scrollable) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          top,
+          const SizedBox(height: 12),
+          Expanded(child: child),
+        ],
+      );
+    }
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          top,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: child,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -114,6 +149,7 @@ class DatabaseDemoScaffold extends StatefulWidget {
 
 class _DatabaseDemoScaffoldState extends State<DatabaseDemoScaffold> {
   ReaxDB? _db;
+  DatabaseTurn? _turn;
   Object? _error;
 
   @override
@@ -123,14 +159,15 @@ class _DatabaseDemoScaffoldState extends State<DatabaseDemoScaffold> {
   }
 
   Future<void> _openDatabase() async {
+    final DatabaseTurn turn = await DatabaseTurn.take(widget.title);
+    if (!mounted) return turn.end();
     try {
       final ReaxDB db = await widget.open();
-      if (!mounted) {
-        await db.close();
-        return;
-      }
+      if (!mounted) return turn.end(db.close());
+      _turn = turn;
       setState(() => _db = db);
     } catch (error) {
+      turn.end();
       // Typed exceptions are rendered by name; anything else is shown as is.
       if (mounted) setState(() => _error = error);
     }
@@ -139,7 +176,7 @@ class _DatabaseDemoScaffoldState extends State<DatabaseDemoScaffold> {
   @override
   void dispose() {
     // Closing drains work already accepted, so it is not awaited here.
-    _db?.close();
+    _turn?.end(_db?.close());
     super.dispose();
   }
 
@@ -171,68 +208,52 @@ class _DatabaseDemoScaffoldState extends State<DatabaseDemoScaffold> {
   }
 }
 
-/// The expandable header that holds a demo's code snippet.
-class SnippetTile extends StatelessWidget {
+/// A demo's code, one tap away.
+class SnippetTile extends StatefulWidget {
   /// Creates a snippet tile.
-  const SnippetTile({
-    super.key,
-    required this.code,
-    this.initiallyExpanded = true,
-  });
+  const SnippetTile({super.key, required this.code});
 
   /// The source to display.
   final String code;
 
-  /// Whether the snippet starts open.
-  final bool initiallyExpanded;
-
   @override
-  Widget build(BuildContext context) {
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        title: Text(
-          'The ReaxDB calls',
-          style: Theme.of(context).textTheme.labelLarge,
-        ),
-        initiallyExpanded: initiallyExpanded,
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: const EdgeInsets.only(bottom: 8),
-        children: <Widget>[CodeSnippet(code: code)],
-      ),
-    );
-  }
+  State<SnippetTile> createState() => _SnippetTileState();
 }
 
-/// A monospaced block showing the ReaxDB calls a demo uses.
-class CodeSnippet extends StatelessWidget {
-  /// Creates a code block.
-  const CodeSnippet({super.key, required this.code});
-
-  /// The source to display.
-  final String code;
+class _SnippetTileState extends State<SnippetTile> {
+  bool _open = false;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF263238),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Text(
-          code.trim(),
-          style: const TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 12,
-            height: 1.45,
-            color: Color(0xFFCFD8DC),
-          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: 4),
+        TextButton.icon(
+          style: TextButton.styleFrom(padding: EdgeInsets.zero),
+          onPressed: () => setState(() => _open = !_open),
+          icon: Icon(_open ? Icons.expand_less : Icons.code, size: 20),
+          label: Text(_open ? 'Hide the code' : 'Show the code'),
         ),
-      ),
+        AnimatedSize(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _open
+              ? ConstrainedBox(
+                  // Leaves room for the demo under it.
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+                  ),
+                  child: SingleChildScrollView(
+                    child: CodeBlock(code: widget.code),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
     );
   }
 }

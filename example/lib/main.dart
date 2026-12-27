@@ -13,6 +13,8 @@ import 'screens/speed_demo_screen.dart';
 import 'screens/todo_demo_screen.dart';
 import 'screens/transactions_demo_screen.dart';
 import 'screens/ttl_demo_screen.dart';
+import 'theme.dart';
+import 'widgets/key_space.dart';
 
 void main() {
   runApp(const ReaxDBExampleApp());
@@ -29,21 +31,31 @@ class ReaxDBExampleApp extends StatelessWidget {
     return MaterialApp(
       title: 'ReaxDB Example',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1565C0)),
-        appBarTheme: const AppBarTheme(centerTitle: false),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: const BorderSide(color: Color(0x1F000000)),
-          ),
-        ),
-      ),
+      theme: exampleTheme(Brightness.light),
+      darkTheme: exampleTheme(Brightness.dark),
       home: const HomeScreen(),
     );
   }
+}
+
+/// The parts of the catalogue.
+enum DemoGroup {
+  /// Storing and finding data.
+  store('Store and find'),
+
+  /// Doing it quickly.
+  speed('Go fast'),
+
+  /// Not losing it.
+  safety('Keep it safe'),
+
+  /// All of it together.
+  apps('Small apps');
+
+  const DemoGroup(this.title);
+
+  /// Heading of the part.
+  final String title;
 }
 
 /// One entry of the demo catalogue.
@@ -51,21 +63,21 @@ class ReaxDBExampleApp extends StatelessWidget {
 class Demo {
   /// Creates a catalogue entry.
   const Demo({
+    required this.group,
     required this.title,
     required this.summary,
-    required this.api,
     required this.icon,
     required this.builder,
   });
+
+  /// The part of the catalogue it belongs to.
+  final DemoGroup group;
 
   /// Name of the demo.
   final String title;
 
   /// One sentence describing what it shows.
   final String summary;
-
-  /// The ReaxDB API the demo is about.
-  final String api;
 
   /// Icon shown in the catalogue.
   final IconData icon;
@@ -77,169 +89,296 @@ class Demo {
 /// The demos this example ships with, in the order they are listed.
 final List<Demo> demos = <Demo>[
   Demo(
-    title: 'Overview',
-    summary:
-        'Database information, live cache and storage statistics, '
-        'maintenance and a schema migration.',
-    api: 'ReaxDB.open, info(), statistics(), flush(), compact(), onUpgrade',
-    icon: Icons.dashboard_outlined,
-    builder: (_) => const OverviewScreen(),
-  ),
-  Demo(
+    group: DemoGroup.store,
     title: 'Key/value basics',
     summary: 'The small API: put, get, delete and pattern queries.',
-    api: 'ReaxDB.simple, SimpleReaxDB',
     icon: Icons.widgets_outlined,
     builder: (_) => const SimpleDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.store,
     title: 'Typed collections',
     summary:
         'Store a Dart class without code generation, index it and query it.',
-    api: 'db.collection<T>(), createIndex(), find(), watch()',
     icon: Icons.category_outlined,
     builder: (_) => const CollectionDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.store,
     title: 'Live queries',
     summary:
         'A list that updates itself, with "or" conditions and an email that '
         'cannot be repeated.',
-    api: 'query().watch(), whereAny(), createIndex(unique: true)',
     icon: Icons.bolt_outlined,
     builder: (_) => const LiveQueryDemoScreen(),
   ),
   Demo(
-    title: 'Speed',
-    summary: 'Batches, reads and queries, measured on this device.',
-    api: 'keepInMemory, putBatch(), getSync(), scanPrefixSync()',
-    icon: Icons.speed_outlined,
-    builder: (_) => const SpeedDemoScreen(),
-  ),
-  Demo(
-    title: 'Background engine',
-    summary:
-        'The same heavy work with and without an isolate of its own, and '
-        'what the screen notices.',
-    api: 'ReaxDB.open(background: true)',
-    icon: Icons.sync_outlined,
-    builder: (_) => const BackgroundDemoScreen(),
-  ),
-  Demo(
+    group: DemoGroup.store,
     title: 'Iteration and scans',
     summary: 'Ordered iteration over the key space: prefixes, ranges, limits.',
-    api: 'scan(), scanPrefix(), keys(), range()',
     icon: Icons.list_alt_outlined,
     builder: (_) => const IterationDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.store,
     title: 'Expiring entries',
     summary: 'Entries that expire on their own, and reclaiming their space.',
-    api: 'put(ttl:), ReaxEntry.expiresAt, purgeExpired()',
     icon: Icons.timer_outlined,
     builder: (_) => const TtlDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.speed,
+    title: 'Speed',
+    summary: 'Batches, reads and queries, measured on this device.',
+    icon: Icons.speed_outlined,
+    builder: (_) => const SpeedDemoScreen(),
+  ),
+  Demo(
+    group: DemoGroup.speed,
+    title: 'Background engine',
+    summary:
+        'The same heavy work with and without an isolate of its own, and '
+        'what the screen notices.',
+    icon: Icons.sync_outlined,
+    builder: (_) => const BackgroundDemoScreen(),
+  ),
+  Demo(
+    group: DemoGroup.speed,
+    title: 'Look inside',
+    summary:
+        'What the database is doing: cache and storage statistics, '
+        'maintenance and a schema migration.',
+    icon: Icons.dashboard_outlined,
+    builder: (_) => const OverviewScreen(),
+  ),
+  Demo(
+    group: DemoGroup.safety,
     title: 'Transactions',
     summary: 'An atomic transfer, a rollback, and a compare-and-swap.',
-    api: 'transaction(), IsolationLevel, compareAndSwap()',
     icon: Icons.swap_horiz_outlined,
     builder: (_) => const TransactionsDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.safety,
     title: 'Backup and restore',
     summary:
         'Export a snapshot, restore it into an encrypted database, and see '
         'the checksum reject a damaged archive.',
-    api: 'exportToBytes(), ReaxDB.importFromBytes(), EncryptionConfig.aes256',
     icon: Icons.backup_outlined,
     builder: (_) => const BackupDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.safety,
     title: 'Durability modes',
     summary: 'What each SyncMode costs, measured on this device.',
-    api: 'SyncMode.none / os / full, put(sync:)',
     icon: Icons.save_outlined,
     builder: (_) => const DurabilityDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.apps,
     title: 'Todo list',
     summary: 'A small app built on prefix scans and change streams.',
-    api: 'scanPrefix(), watchPrefix()',
     icon: Icons.checklist_outlined,
     builder: (_) => const TodoDemoScreen(),
   ),
   Demo(
+    group: DemoGroup.apps,
     title: 'Chat',
     summary: 'An append-only log rendered live from a change stream.',
-    api: 'watchPrefix(), scanPrefix(reverse:)',
     icon: Icons.forum_outlined,
     builder: (_) => const ChatDemoScreen(),
   ),
 ];
 
 /// The catalogue of demos.
-class HomeScreen extends StatelessWidget {
+///
+/// On a wide window the list stays on the left and the demo opens next to
+/// it. On a phone each demo is a page of its own.
+class HomeScreen extends StatefulWidget {
   /// Creates the catalogue screen.
   const HomeScreen({super.key});
+
+  /// The width from which the list and a demo fit side by side.
+  static const double wide = 960;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  /// The demo open next to the list, on a wide window.
+  Demo? _selected;
+
+  @override
+  Widget build(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= HomeScreen.wide
+      ? _wide(context)
+      : _narrow(context);
+
+  Widget _narrow(BuildContext context) => Scaffold(
+    body: SafeArea(
+      bottom: false,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
+        children: <Widget>[
+          const _Title(),
+          const SizedBox(height: 24),
+          const KeySpace(),
+          const SizedBox(height: 16),
+          for (final DemoGroup group in DemoGroup.values) ...<Widget>[
+            _GroupTitle(group.title),
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: <Widget>[
+                  for (final Demo demo in demos)
+                    if (demo.group == group)
+                      _DemoTile(
+                        demo: demo,
+                        onTap: () => Navigator.of(
+                          context,
+                        ).push(MaterialPageRoute<void>(builder: demo.builder)),
+                      ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+
+  Widget _wide(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final Demo? selected = _selected;
+    return Scaffold(
+      backgroundColor: scheme.surfaceContainer,
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SizedBox(
+            width: 280,
+            child: SafeArea(
+              right: false,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(12, 20, 12, 24),
+                children: <Widget>[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => setState(() => _selected = null),
+                      child: const _Title(),
+                    ),
+                  ),
+                  for (final DemoGroup group in DemoGroup.values) ...<Widget>[
+                    _GroupTitle(group.title),
+                    for (final Demo demo in demos)
+                      if (demo.group == group)
+                        Material(
+                          type: MaterialType.transparency,
+                          child: ListTile(
+                            dense: true,
+                            visualDensity: const VisualDensity(vertical: -2),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            horizontalTitleGap: 12,
+                            minLeadingWidth: 20,
+                            leading: Icon(demo.icon, size: 20),
+                            title: Text(
+                              demo.title,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            selected: demo == selected,
+                            selectedColor: scheme.onPrimaryContainer,
+                            selectedTileColor: scheme.primaryContainer,
+                            onTap: () => setState(() => _selected = demo),
+                          ),
+                        ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: ColoredBox(
+              color: scheme.surface,
+              // Messages of a demo stay on its side of the window.
+              child: ScaffoldMessenger(
+                child: selected == null
+                    ? const Scaffold(
+                        body: SingleChildScrollView(
+                          padding: EdgeInsets.fromLTRB(40, 56, 40, 40),
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: SizedBox(width: 640, child: KeySpace()),
+                          ),
+                        ),
+                      )
+                    : KeyedSubtree(
+                        key: ValueKey<String>(selected.title),
+                        child: Builder(builder: selected.builder),
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The name of the app.
+class _Title extends StatelessWidget {
+  const _Title();
+
+  @override
+  Widget build(BuildContext context) => Text(
+    'ReaxDB example',
+    style: Theme.of(context).textTheme.titleMedium
+        ?.copyWith(color: Theme.of(context).colorScheme.primary),
+  );
+}
+
+/// The heading of a part of the catalogue.
+class _GroupTitle extends StatelessWidget {
+  const _GroupTitle(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 20, 12, 6),
+    child: Text(
+      text,
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
+  );
+}
+
+/// A demo in the list of a phone.
+class _DemoTile extends StatelessWidget {
+  const _DemoTile({required this.demo, required this.onTap});
+
+  final Demo demo;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('ReaxDB Example'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(28),
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16, bottom: 12),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'One screen per feature of ReaxDB',
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-          ),
-        ),
+    return ListTile(
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      leading: Icon(demo.icon, color: theme.colorScheme.primary),
+      title: Text(demo.title, style: theme.textTheme.titleMedium),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Text(demo.summary),
       ),
-      body: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: demos.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (BuildContext context, int index) {
-          final Demo demo = demos[index];
-          return Card(
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 8,
-              ),
-              leading: Icon(demo.icon, color: theme.colorScheme.primary),
-              title: Text(demo.title),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const SizedBox(height: 4),
-                  Text(demo.summary),
-                  const SizedBox(height: 6),
-                  Text(
-                    demo.api,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontFamily: 'monospace',
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  Navigator.of(context)
-                      .push(MaterialPageRoute<void>(builder: demo.builder)),
-            ),
-          );
-        },
-      ),
+      onTap: onTap,
     );
   }
 }

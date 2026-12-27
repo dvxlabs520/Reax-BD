@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 
 import '../services/database_service.dart';
+import '../theme.dart';
 import '../widgets/demo_scaffold.dart';
 
 /// A small application built on prefix scans and change streams.
@@ -73,10 +74,9 @@ class _TodoBodyState extends State<_TodoBody> {
 
   Future<void> _reload() async {
     if (widget.db.isClosed) return;
-    final List<ReaxEntry<Map<String, dynamic>>> todos =
-        await widget.db
-            .scanPrefix<Map<String, dynamic>>('todo:', reverse: true)
-            .toList();
+    final List<ReaxEntry<Map<String, dynamic>>> todos = await widget.db
+        .scanPrefix<Map<String, dynamic>>('todo:', reverse: true)
+        .toList();
     if (!mounted) return;
     setState(() => _todos = todos);
   }
@@ -85,12 +85,14 @@ class _TodoBodyState extends State<_TodoBody> {
     final String trimmed = title.trim();
     if (trimmed.isEmpty) return;
     _controller.clear();
-    await widget.db
-        .put('todo:${DateTime.now().microsecondsSinceEpoch}', <String, dynamic>{
-          'title': trimmed,
-          'completed': false,
-          'createdAt': DateTime.now().toIso8601String(),
-        });
+    await widget.db.put(
+      'todo:${DateTime.now().microsecondsSinceEpoch}',
+      <String, dynamic>{
+        'title': trimmed,
+        'completed': false,
+        'createdAt': DateTime.now().toIso8601String(),
+      },
+    );
   }
 
   Future<void> _toggle(ReaxEntry<Map<String, dynamic>> todo) =>
@@ -101,13 +103,12 @@ class _TodoBodyState extends State<_TodoBody> {
 
   @override
   Widget build(BuildContext context) {
-    final int pending =
-        _todos
-            .where(
-              (ReaxEntry<Map<String, dynamic>> t) =>
-                  !(t.value['completed'] as bool? ?? false),
-            )
-            .length;
+    final int pending = _todos
+        .where(
+          (ReaxEntry<Map<String, dynamic>> t) =>
+              !(t.value['completed'] as bool? ?? false),
+        )
+        .length;
 
     return Column(
       children: <Widget>[
@@ -120,7 +121,6 @@ class _TodoBodyState extends State<_TodoBody> {
                   controller: _controller,
                   decoration: const InputDecoration(
                     labelText: 'What needs to be done?',
-                    border: OutlineInputBorder(),
                   ),
                   onSubmitted: _add,
                 ),
@@ -146,14 +146,12 @@ class _TodoBodyState extends State<_TodoBody> {
                 ),
               ),
               TextButton.icon(
-                onPressed:
-                    _todos.isEmpty
-                        ? null
-                        : () => widget.db.deleteBatch(<String>[
-                          for (final ReaxEntry<Map<String, dynamic>> t
-                              in _todos)
-                            if (t.value['completed'] as bool? ?? false) t.key,
-                        ]),
+                onPressed: _todos.isEmpty
+                    ? null
+                    : () => widget.db.deleteBatch(<String>[
+                        for (final ReaxEntry<Map<String, dynamic>> t in _todos)
+                          if (t.value['completed'] as bool? ?? false) t.key,
+                      ]),
                 icon: const Icon(Icons.clear_all, size: 18),
                 label: const Text('Clear completed'),
               ),
@@ -161,46 +159,45 @@ class _TodoBodyState extends State<_TodoBody> {
           ),
         ),
         Expanded(
-          child:
-              _todos.isEmpty
-                  ? const Center(child: Text('Nothing to do yet.'))
-                  : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: _todos.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final ReaxEntry<Map<String, dynamic>> todo =
-                          _todos[index];
-                      final bool completed =
-                          todo.value['completed'] as bool? ?? false;
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          leading: Checkbox(
-                            value: completed,
-                            onChanged: (_) => _toggle(todo),
-                          ),
-                          title: Text(
-                            todo.value['title'] as String? ?? '',
-                            style: TextStyle(
-                              decoration:
-                                  completed ? TextDecoration.lineThrough : null,
-                            ),
-                          ),
-                          subtitle: Text(
-                            todo.key,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                            ),
-                          ),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => widget.db.delete(todo.key),
+          child: _todos.isEmpty
+              ? const Center(child: Text('Nothing to do yet.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  itemCount: _todos.length,
+                  itemBuilder: (BuildContext context, int index) {
+                    final ReaxEntry<Map<String, dynamic>> todo = _todos[index];
+                    final bool completed =
+                        todo.value['completed'] as bool? ?? false;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: Checkbox(
+                          value: completed,
+                          onChanged: (_) => _toggle(todo),
+                        ),
+                        title: Text(
+                          todo.value['title'] as String? ?? '',
+                          style: TextStyle(
+                            decoration: completed
+                                ? TextDecoration.lineThrough
+                                : null,
                           ),
                         ),
-                      );
-                    },
-                  ),
+                        subtitle: Text(
+                          todo.key,
+                          style: const TextStyle(
+                            fontFamily: monoFont,
+                            fontSize: 11,
+                          ),
+                        ),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => widget.db.delete(todo.key),
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );
