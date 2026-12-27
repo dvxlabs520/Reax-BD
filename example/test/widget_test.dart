@@ -34,7 +34,7 @@ void main() {
         expect(demo.summary, isNotEmpty, reason: demo.title);
         expect(demo.api, isNotEmpty, reason: demo.title);
       }
-      expect(demos, hasLength(10));
+      expect(demos, hasLength(13));
     });
 
     testWidgets('scrolls to the last demo', (WidgetTester tester) async {

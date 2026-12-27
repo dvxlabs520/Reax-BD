@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -17,16 +16,21 @@ class BackupDemoScreen extends StatelessWidget {
   const BackupDemoScreen({super.key});
 
   static const String _snippet = '''
-final entries = await db.exportTo('\$documents/backup.rxdb');
+// In memory, on every platform: to upload it, or to use it on the web.
+final Uint8List backup = await db.exportToBytes();
 
-final restored = await ReaxDB.importFrom(
-  archivePath: '\$documents/backup.rxdb',
+final restored = await ReaxDB.importFromBytes(
+  backup,
   path: '\$documents/restored',
-  // The archive stores decrypted records, so the copy may use a different
+  // The backup stores decrypted records, so the copy may use a different
   // cipher from the original.
   encryption: EncryptionConfig.aes256(key: keyBytes32),
   overwrite: true,
 );
+
+// Straight to a file and back, whatever the size of the database.
+await db.exportTo('\$documents/backup.rxdb');
+await ReaxDB.importFrom(archivePath: '...', path: '...');
 ''';
 
   @override
@@ -34,11 +38,11 @@ final restored = await ReaxDB.importFrom(
     return DatabaseDemoScaffold(
       title: 'Backup and restore',
       description:
-          'exportTo blocks writes for the duration of the scan, so the '
+          'Exporting blocks writes for the duration of the scan, so the '
           'archive is a point-in-time image rather than a fuzzy copy. It '
           'carries a magic number, a format version, the schema version, the '
-          'index definitions and a SHA-256 digest that importFrom verifies '
-          'before it writes anything.',
+          'index definitions and a SHA-256 digest that is verified before '
+          'anything is written.',
       snippet: _snippet,
       open: () => DatabaseService.open('backup_source'),
       builder: (BuildContext context, ReaxDB db) => _BackupBody(db: db),
@@ -56,30 +60,18 @@ class _BackupBody extends StatefulWidget {
 }
 
 class _BackupBodyState extends State<_BackupBody> {
-  static const String _archiveName = 'demo-backup.rxdb';
   static const String _restoredName = 'backup_restored';
 
   final ConsoleController _console = ConsoleController();
   bool _busy = false;
-  bool _hasArchive = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _checkArchive();
-  }
+  /// The last backup made.
+  Uint8List? _backup;
 
   @override
   void dispose() {
     _console.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkArchive() async {
-    final bool exists =
-        await File(await DatabaseService.filePath(_archiveName)).exists();
-    if (!mounted) return;
-    setState(() => _hasArchive = exists);
   }
 
   Future<void> _run(Future<void> Function() body) async {
@@ -89,7 +81,6 @@ class _BackupBodyState extends State<_BackupBody> {
     } on ReaxDbException catch (error) {
       _console.failure('${error.runtimeType}: ${error.message}');
     } finally {
-      await _checkArchive();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -112,27 +103,22 @@ class _BackupBodyState extends State<_BackupBody> {
   });
 
   Future<void> _export() => _run(() async {
-    final String path = await DatabaseService.filePath(_archiveName);
-    final int entries = await widget.db.exportTo(path);
-    final int bytes = await File(path).length();
-    _console.section('exportTo');
-    _console.success('$entries entries written to $_archiveName ($bytes B).');
+    _console.section('exportToBytes');
+    final Uint8List backup = _backup = await widget.db.exportToBytes();
+    _console.success('The whole database, in ${backup.length} bytes.');
   });
 
   Future<void> _restore() => _run(() async {
-    final String archive = await DatabaseService.filePath(_archiveName);
-    final String target = await DatabaseService.pathFor(_restoredName);
-
     // A fresh 256-bit key, as a platform keystore would hand you.
     final Random random = Random.secure();
     final Uint8List key = Uint8List.fromList(
       List<int>.generate(32, (_) => random.nextInt(256)),
     );
 
-    _console.section('importFrom');
-    final ReaxDB restored = await ReaxDB.importFrom(
-      archivePath: archive,
-      path: target,
+    _console.section('importFromBytes');
+    final ReaxDB restored = await ReaxDB.importFromBytes(
+      _backup!,
+      path: await DatabaseService.pathFor(_restoredName),
       encryption: EncryptionConfig.aes256(key: key),
       overwrite: true,
     );
@@ -160,19 +146,14 @@ class _BackupBodyState extends State<_BackupBody> {
   });
 
   Future<void> _restoreDamaged() => _run(() async {
-    final String source = await DatabaseService.filePath(_archiveName);
-    final String damagedPath = await DatabaseService.filePath(
-      'damaged-$_archiveName',
-    );
-    final Uint8List bytes = await File(source).readAsBytes();
     // Flip one bit in the middle of the body.
-    bytes[bytes.length ~/ 2] ^= 0x01;
-    await File(damagedPath).writeAsBytes(bytes, flush: true);
+    final Uint8List damaged = Uint8List.fromList(_backup!);
+    damaged[damaged.length ~/ 2] ^= 0x01;
 
-    _console.section('importFrom with a damaged archive');
+    _console.section('importFromBytes with a damaged backup');
     try {
-      final ReaxDB db = await ReaxDB.importFrom(
-        archivePath: damagedPath,
+      final ReaxDB db = await ReaxDB.importFromBytes(
+        damaged,
         path: await DatabaseService.pathFor('backup_damaged'),
         overwrite: true,
       );
@@ -181,7 +162,6 @@ class _BackupBodyState extends State<_BackupBody> {
     } on CorruptionException catch (error) {
       _console.success('Rejected before writing anything: ${error.message}');
     } finally {
-      await File(damagedPath).delete();
       await DatabaseService.delete('backup_damaged');
     }
   });
@@ -210,13 +190,13 @@ class _BackupBodyState extends State<_BackupBody> {
               label: 'Restore, encrypted',
               icon: Icons.lock_outline,
               tonal: true,
-              onPressed: _busy || !_hasArchive ? null : _restore,
+              onPressed: _busy || _backup == null ? null : _restore,
             ),
             ActionButton(
               label: 'Restore a damaged copy',
               icon: Icons.report_gmailerrorred_outlined,
               tonal: true,
-              onPressed: _busy || !_hasArchive ? null : _restoreDamaged,
+              onPressed: _busy || _backup == null ? null : _restoreDamaged,
             ),
           ],
         ),

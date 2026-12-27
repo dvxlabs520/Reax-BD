@@ -47,7 +47,7 @@ db.watch('*').listen((event) => reload());
 
   Future<void> _open() async {
     try {
-      // ReaxDB 2.0 never derives an encryption key from the database name.
+      // ReaxDB never derives an encryption key from the database name.
       // Pass an EncryptionConfig if these values need to be encrypted.
       final SimpleReaxDB db = await DatabaseService.openSimple('basics');
       if (!mounted) {
@@ -68,11 +68,11 @@ db.watch('*').listen((event) => reload());
     final Map<String, Object?> all = await db.getAll('*');
     if (!mounted) return;
     setState(() {
-      _entries =
-          all.entries.toList()..sort(
-            (MapEntry<String, Object?> a, MapEntry<String, Object?> b) =>
-                a.key.compareTo(b.key),
-          );
+      _entries = all.entries.toList()
+        ..sort(
+          (MapEntry<String, Object?> a, MapEntry<String, Object?> b) =>
+              a.key.compareTo(b.key),
+        );
     });
   }
 
@@ -207,34 +207,31 @@ db.watch('*').listen((event) => reload());
             ),
           ),
           Expanded(
-            child:
-                _entries.isEmpty
-                    ? const Center(
-                      child: Text('No entries yet. Add one above.'),
-                    )
-                    : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      itemCount: _entries.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final MapEntry<String, Object?> entry = _entries[index];
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            title: Text(entry.key),
-                            subtitle: Text(
-                              entry.value is Map || entry.value is List
-                                  ? jsonEncode(entry.value)
-                                  : '${entry.value}',
-                              style: const TextStyle(fontFamily: 'monospace'),
-                            ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _db?.delete(entry.key),
-                            ),
+            child: _entries.isEmpty
+                ? const Center(child: Text('No entries yet. Add one above.'))
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    itemCount: _entries.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final MapEntry<String, Object?> entry = _entries[index];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          title: Text(entry.key),
+                          subtitle: Text(
+                            entry.value is Map || entry.value is List
+                                ? jsonEncode(entry.value)
+                                : '${entry.value}',
+                            style: const TextStyle(fontFamily: 'monospace'),
                           ),
-                        );
-                      },
-                    ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => _db?.delete(entry.key),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),

@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'screens/background_demo_screen.dart';
 import 'screens/backup_demo_screen.dart';
 import 'screens/chat_demo_screen.dart';
 import 'screens/collection_demo_screen.dart';
 import 'screens/durability_demo_screen.dart';
 import 'screens/iteration_demo_screen.dart';
+import 'screens/live_query_demo_screen.dart';
 import 'screens/overview_screen.dart';
 import 'screens/simple_demo_screen.dart';
+import 'screens/speed_demo_screen.dart';
 import 'screens/todo_demo_screen.dart';
 import 'screens/transactions_demo_screen.dart';
 import 'screens/ttl_demo_screen.dart';
@@ -98,6 +101,31 @@ final List<Demo> demos = <Demo>[
     builder: (_) => const CollectionDemoScreen(),
   ),
   Demo(
+    title: 'Live queries',
+    summary:
+        'A list that updates itself, with "or" conditions and an email that '
+        'cannot be repeated.',
+    api: 'query().watch(), whereAny(), createIndex(unique: true)',
+    icon: Icons.bolt_outlined,
+    builder: (_) => const LiveQueryDemoScreen(),
+  ),
+  Demo(
+    title: 'Speed',
+    summary: 'Batches, reads and queries, measured on this device.',
+    api: 'keepInMemory, putBatch(), getSync(), scanPrefixSync()',
+    icon: Icons.speed_outlined,
+    builder: (_) => const SpeedDemoScreen(),
+  ),
+  Demo(
+    title: 'Background engine',
+    summary:
+        'The same heavy work with and without an isolate of its own, and '
+        'what the screen notices.',
+    api: 'ReaxDB.open(background: true)',
+    icon: Icons.sync_outlined,
+    builder: (_) => const BackgroundDemoScreen(),
+  ),
+  Demo(
     title: 'Iteration and scans',
     summary: 'Ordered iteration over the key space: prefixes, ranges, limits.',
     api: 'scan(), scanPrefix(), keys(), range()',
@@ -123,7 +151,7 @@ final List<Demo> demos = <Demo>[
     summary:
         'Export a snapshot, restore it into an encrypted database, and see '
         'the checksum reject a damaged archive.',
-    api: 'exportTo(), ReaxDB.importFrom(), EncryptionConfig.aes256',
+    api: 'exportToBytes(), ReaxDB.importFromBytes(), EncryptionConfig.aes256',
     icon: Icons.backup_outlined,
     builder: (_) => const BackupDemoScreen(),
   ),
@@ -168,7 +196,7 @@ class HomeScreen extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'One screen per feature of ReaxDB 2.0',
+                'One screen per feature of ReaxDB',
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -205,10 +233,9 @@ class HomeScreen extends StatelessWidget {
                 ],
               ),
               trailing: const Icon(Icons.chevron_right),
-              onTap:
-                  () => Navigator.of(
-                    context,
-                  ).push(MaterialPageRoute<void>(builder: demo.builder)),
+              onTap: () =>
+                  Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: demo.builder)),
             ),
           );
         },
