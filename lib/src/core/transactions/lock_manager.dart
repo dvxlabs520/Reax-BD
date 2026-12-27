@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 
 import '../errors/exceptions.dart';
+import '../logging/redaction.dart';
 
 /// The mode of a key lock.
 enum LockType {
@@ -138,7 +139,8 @@ final class LockManager {
 
     // This request just blocked: check for a wait cycle.
     try {
-      _detectAndResolveDeadlock(transactionId);
+      // One new request can close several cycles at once.
+      while (_resolveOneDeadlock(transactionId)) {}
     } on DeadlockException {
       _removeWaiter(waiter);
       rethrow;
@@ -150,7 +152,7 @@ final class LockManager {
       _removeWaiter(waiter);
       throw TransactionTimeoutException(
         'Transaction $transactionId timed out waiting for a '
-        '${mode.name} lock on "$key"',
+        '${mode.name} lock on ${Redaction.key(key)}',
         transactionId: transactionId,
         cause: e,
       );
@@ -179,7 +181,7 @@ final class LockManager {
           w.completer.completeError(
             TransactionConflictException(
               'Lock request cancelled: transaction $transactionId '
-              'released its locks while waiting for "${w.key}"',
+              'released its locks while waiting for ${Redaction.key(w.key)}',
               transactionId: transactionId,
             ),
           );
@@ -234,13 +236,14 @@ final class LockManager {
   }
 
   /// Builds the wait-for graph and, if [newlyBlocked] participates in a
-  /// cycle, aborts the youngest transaction in that cycle.
+  /// cycle, aborts the youngest transaction in that cycle. Returns whether
+  /// it did.
   ///
   /// If the victim is [newlyBlocked] itself this throws [DeadlockException]
   /// directly; otherwise the victim's blocked request is completed with a
   /// [DeadlockException], which makes its `acquire` call throw and its
   /// transaction abort (releasing its locks and breaking the cycle).
-  void _detectAndResolveDeadlock(int newlyBlocked) {
+  bool _resolveOneDeadlock(int newlyBlocked) {
     final Map<int, Set<int>> waitsFor = <int, Set<int>>{};
     for (final _KeyLockState state in _keys.values) {
       for (int i = 0; i < state.queue.length; i++) {
@@ -268,7 +271,7 @@ final class LockManager {
     }
 
     final List<int>? cycle = _findCycle(waitsFor, newlyBlocked);
-    if (cycle == null) return;
+    if (cycle == null) return false;
 
     final int victim = cycle.reduce((int a, int b) => a > b ? a : b);
     final DeadlockException error = DeadlockException(
@@ -291,6 +294,7 @@ final class LockManager {
     for (final String key in _keys.keys.toList()) {
       _grantPass(key);
     }
+    return true;
   }
 
   /// Depth-first search for a cycle reachable from [start]; returns the

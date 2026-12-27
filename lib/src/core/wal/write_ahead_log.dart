@@ -535,7 +535,9 @@ final class WriteAheadLog {
   Future<List<File>> _listFiles() async {
     final files = <File>[];
     await for (final e in Directory(_directory).list()) {
-      if (e is File && e.path.endsWith(_extension)) files.add(e);
+      // ReaxDB 1.x kept its own `wal_<time>.wal` files in the same place;
+      // they are there when it was opened with LegacyMigrationMode.off.
+      if (e is File && _firstSequenceOf(e.path) != null) files.add(e);
     }
     files.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
     return files;
@@ -573,18 +575,8 @@ final class WriteAheadLog {
     _lastSequence = scan.lastSequence ?? 0;
     if (scan.lastSequence == null) {
       // An empty newest segment is named after the next sequence to write.
-      final first = _firstSequenceOf(last.path);
-      if (first != null) {
-        if (first - 1 > _lastSequence) _lastSequence = first - 1;
-      } else {
-        // Foreign name: never reuse sequences already present earlier.
-        for (var i = files.length - 2; i >= 0; i--) {
-          final s = await _lastSequenceIn(files[i]);
-          if (s == null) continue;
-          if (s > _lastSequence) _lastSequence = s;
-          break;
-        }
-      }
+      final first = _firstSequenceOf(last.path)!;
+      if (first - 1 > _lastSequence) _lastSequence = first - 1;
     }
     _writtenSequence = _lastSequence;
     _filePath = last.path;
@@ -594,33 +586,15 @@ final class WriteAheadLog {
     _file = raf;
   }
 
-  /// Highest sequence number among the valid leading frames of [file].
-  static Future<int?> _lastSequenceIn(File file) async {
-    final reader = await _SegmentReader.open(file.path);
-    int? last;
-    try {
-      if (!await reader.readHeader()) return null;
-      while (true) {
-        final batch = await reader.next();
-        if (batch.isEmpty) return last;
-        for (final (e, _) in batch) {
-          if (last == null || e.sequenceNumber > last) last = e.sequenceNumber;
-        }
-      }
-    } on CorruptionException {
-      return last;
-    } finally {
-      await reader.close();
-    }
-  }
-
   /// Scans [file] and applies the recovery policy to a damaged region.
   ///
   /// [onEntry] sees every valid entry in order. A damaged region is a torn
   /// write (repaired when [repair] is true, ignored otherwise) only if no
-  /// valid record from a later write follows it and, for a non-final
-  /// segment, the next segment continues the sequence without a gap
-  /// ([nextFirst] is its first sequence number). Anything else throws
+  /// valid record from a later write follows it. In a non-final segment
+  /// whose successor starts at [nextFirst], what counts is that no sequence
+  /// number below [nextFirst] is missing: anything from [nextFirst] on is
+  /// what a failed write left behind when it could not be cut off, was never
+  /// acknowledged, and is not passed to [onEntry]. Anything else throws
   /// [CorruptionException] and leaves the file untouched.
   Future<_SegmentScan> _checkedScan(
     File file, {
@@ -644,7 +618,9 @@ final class WriteAheadLog {
             if (lastSeq == null || e.sequenceNumber > lastSeq) {
               lastSeq = e.sequenceNumber;
             }
-            onEntry?.call(e, n);
+            if (nextFirst == null || e.sequenceNumber < nextFirst) {
+              onEntry?.call(e, n);
+            }
           }
         }
         scan = _SegmentScan(
@@ -662,7 +638,7 @@ final class WriteAheadLog {
 
     final first = _firstSequenceOf(file.path);
     final base = scan.lastSequence ?? (first == null ? 0 : first - 1);
-    if (!isLast && nextFirst != base + 1) {
+    if (!isLast && (nextFirst == null || nextFirst > base + 1)) {
       throw CorruptionException(
         scan.shortHeader
             ? 'Non-final WAL segment is shorter than its header'
@@ -676,7 +652,7 @@ final class WriteAheadLog {
       if (repair) await _rewriteHeader(file);
       return scan;
     }
-    if (_laterWriteSurvives(tail, base)) {
+    if (isLast && _laterWriteSurvives(tail, base)) {
       throw CorruptionException(
         'WAL record checksum mismatch: valid records follow the damaged '
         'one, so this is corruption, not a torn write',
@@ -945,6 +921,11 @@ final class WriteAheadLog {
     // The garbage cannot be removed in place. A fresh segment that starts
     // right after the last written sequence lets recovery prove the damaged
     // tail held nothing that was acknowledged.
+    try {
+      await _file?.flush();
+    } catch (_) {
+      // The device is failing; the good records are with the OS already.
+    }
     await _rotate();
   }
 
@@ -953,7 +934,14 @@ final class WriteAheadLog {
   Future<void> _maybeRotate() async {
     if (_goodOffset + _pending.length < _maxFileBytes) return;
     try {
-      await _writeOut(Uint8List(0), _lastSequence, fsync: false);
+      // Durable before the new segment exists: recovery takes a damaged
+      // record in an older segment for corruption, so a power loss must not
+      // be able to leave one there. (SyncMode.full already synced.)
+      await _writeOut(
+        Uint8List(0),
+        _lastSequence,
+        fsync: syncMode != SyncMode.full,
+      );
       await _rotate();
     } catch (_) {
       // Retried after the next append.
@@ -1070,6 +1058,9 @@ final class WriteAheadLog {
     final aborted = outcomes.aborted;
     for (var i = 0; i < files.length; i++) {
       if (ends[i] == 0) continue;
+      final nextFirst = i + 1 < files.length
+          ? _firstSequenceOf(files[i + 1].path)
+          : null;
       final reader = await _SegmentReader.open(files[i].path, limit: ends[i]);
       try {
         if (!await reader.readHeader()) continue;
@@ -1078,6 +1069,8 @@ final class WriteAheadLog {
           if (batch.isEmpty) break;
           for (final (e, _) in batch) {
             if (e.sequenceNumber <= checkpointFloor) continue;
+            // Left by a failed write; see [_checkedScan].
+            if (nextFirst != null && e.sequenceNumber >= nextFirst) continue;
             if (e.type != WalEntryType.put && e.type != WalEntryType.delete) {
               continue;
             }
@@ -1152,6 +1145,15 @@ final class WriteAheadLog {
       }
     });
   }
+
+  /// Whether [name] is a file this log writes.
+  static bool ownsFile(String name) =>
+      _firstSequenceOf(
+        name.endsWith(_corruptTailSuffix)
+            ? name.substring(0, name.length - _corruptTailSuffix.length)
+            : name,
+      ) !=
+      null;
 
   static int? _firstSequenceOf(String filePath) {
     final name = p.basename(filePath);

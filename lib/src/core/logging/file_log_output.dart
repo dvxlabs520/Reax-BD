@@ -24,14 +24,18 @@ class FileLogOutput extends LogOutput {
   final IOSink _sink;
   bool _closed = false;
 
+  /// The last write queued. A sink refuses a write while it is flushing, so
+  /// overlapping records go one after another.
+  Future<void> _tail = Future<void>.value();
+
   @override
   Future<void> write(
     LogLevel level,
     String message, {
     Map<String, dynamic>? metadata,
-  }) async {
+  }) {
     if (_closed) {
-      return;
+      return Future<void>.value();
     }
     final String timestamp = DateTime.now().toIso8601String();
     final StringBuffer line = StringBuffer(
@@ -40,8 +44,12 @@ class FileLogOutput extends LogOutput {
     if (metadata != null && metadata.isNotEmpty) {
       line.write(' | metadata: $metadata');
     }
-    _sink.writeln(line.toString());
-    await _sink.flush();
+    final Future<void> done = _tail.then((_) {
+      _sink.writeln(line.toString());
+      return _sink.flush();
+    });
+    _tail = done.then((_) {}, onError: (Object _) {});
+    return done;
   }
 
   @override
@@ -50,6 +58,7 @@ class FileLogOutput extends LogOutput {
       return;
     }
     _closed = true;
+    await _tail;
     await _sink.flush();
     await _sink.close();
   }

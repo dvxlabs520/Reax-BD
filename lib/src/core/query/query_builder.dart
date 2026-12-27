@@ -5,6 +5,7 @@ import '../cache/memory_store.dart' show copyValue;
 import '../errors/exceptions.dart';
 import '../indexing/index_manager.dart';
 import '../indexing/secondary_index.dart';
+import '../util/code_point_order.dart';
 import 'aggregation.dart';
 import 'document_store.dart';
 
@@ -242,8 +243,10 @@ class QueryBuilder {
   /// Counts matching documents without materializing the result list.
   ///
   /// With no conditions this only iterates keys and never decodes documents.
-  /// With conditions every candidate document is loaded and checked, so the
-  /// cost is that of the equivalent [find] minus the result list.
+  /// It therefore also counts values under `collection:` that are not
+  /// documents (a number, a string), which [find] skips. With conditions
+  /// every candidate document is loaded and checked, so the cost is that of
+  /// the equivalent [find] minus the result list.
   Future<int> count() async {
     final QueryRunner? runner = _runner;
     if (runner != null) {
@@ -308,7 +311,9 @@ class QueryBuilder {
 
   /// Applies [updates] to every matching document and returns how many were
   /// written. Documents are addressed by the storage key they were loaded
-  /// from, never by an id reconstructed from their fields.
+  /// from, never by an id reconstructed from their fields. A document that
+  /// expires keeps its expiry. The keys of [updates] are top-level fields: a
+  /// dotted path is not followed, so pass the whole nested map to change it.
   ///
   /// All the writes are one atomic batch: after a crash either every
   /// matching document has the update or none has. Documents are matched
@@ -433,7 +438,9 @@ class QueryBuilder {
     final List<DocumentRecord> matched = [];
     final bool canTerminateEarly =
         _orderByField == null && effectiveLimit != null;
-    final int? stopAt = canTerminateEarly
+    // Null as well when the sum overflows: such a limit limits nothing.
+    final int? stopAt =
+        canTerminateEarly && effectiveLimit <= _maxInt - effectiveOffset
         ? effectiveOffset + effectiveLimit
         : null;
 
@@ -448,7 +455,7 @@ class QueryBuilder {
 
     final int start = effectiveOffset.clamp(0, matched.length);
     int end = matched.length;
-    if (effectiveLimit != null && start + effectiveLimit < end) {
+    if (effectiveLimit != null && effectiveLimit < end - start) {
       end = start + effectiveLimit;
     }
     return matched.sublist(start, end);
@@ -530,7 +537,7 @@ class QueryBuilder {
 
   void _sortRecords(List<DocumentRecord> records) {
     final String field = _orderByField!;
-    records.sort((DocumentRecord a, DocumentRecord b) {
+    int byValue(DocumentRecord a, DocumentRecord b) {
       final dynamic av = extractFieldValue(a.document, field);
       final dynamic bv = extractFieldValue(b.document, field);
       if (av == null || bv == null) {
@@ -541,6 +548,13 @@ class QueryBuilder {
       }
       final int comparison = compareValues(av, bv);
       return _orderDescending ? -comparison : comparison;
+    }
+
+    // Ties go by id, so the order is the same on every run and pages of
+    // `offset`/`limit` neither repeat nor skip a document.
+    records.sort((DocumentRecord a, DocumentRecord b) {
+      final int comparison = byValue(a, b);
+      return comparison != 0 ? comparison : compareCodePoints(a.id, b.id);
     });
   }
 
@@ -566,9 +580,18 @@ class QueryBuilder {
           spec.localField,
         );
         if (localValue == null) continue;
-        final List<Map<String, dynamic>>? matches =
-            buckets[_joinKey(localValue)];
-        if (matches != null && matches.isNotEmpty) {
+        // Integers beyond 2^53 can share a bucket: compare the values too.
+        final List<Map<String, dynamic>> matches = <Map<String, dynamic>>[
+          for (final Map<String, dynamic> document
+              in buckets[_joinKey(localValue)] ??
+                  const <Map<String, dynamic>>[])
+            if (valuesEqual(
+              extractFieldValue(document, spec.foreignField),
+              localValue,
+            ))
+              document,
+        ];
+        if (matches.isNotEmpty) {
           results[i] = {...results[i], '_joined_${spec.collection}': matches};
         }
       }
@@ -585,6 +608,8 @@ class QueryBuilder {
     return buffer.toString();
   }
 }
+
+const int _maxInt = 0x7FFFFFFFFFFFFFFF;
 
 final class _JoinSpec {
   const _JoinSpec(this.collection, this.localField, this.foreignField);

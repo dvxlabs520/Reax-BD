@@ -70,6 +70,12 @@ final class ReaxLogger {
     if (enabled != null) _enabled = enabled;
   }
 
+  /// The attached outputs.
+  List<LogOutput> get outputs => List<LogOutput>.unmodifiable(_outputs);
+
+  /// Writes started and not finished; [close] waits for them.
+  final Set<Future<void>> _writing = <Future<void>>{};
+
   /// Adds a log output. The logger takes ownership (see [close]).
   void addOutput(LogOutput output) => _outputs.add(output);
 
@@ -132,13 +138,26 @@ final class ReaxLogger {
       if (error != null) 'error': error.toString(),
       if (stackTrace != null) 'stackTrace': stackTrace.toString(),
     };
-    for (final LogOutput output in _outputs) {
+    final Future<void> writing = _writeAll(
+      // A copy: outputs may be added, removed or closed during a write.
+      List<LogOutput>.of(_outputs),
+      level,
+      fullMessage,
+      fullMetadata.isEmpty ? null : fullMetadata,
+    );
+    _writing.add(writing);
+    await writing.whenComplete(() => _writing.remove(writing));
+  }
+
+  static Future<void> _writeAll(
+    List<LogOutput> outputs,
+    LogLevel level,
+    String message,
+    Map<String, dynamic>? metadata,
+  ) async {
+    for (final LogOutput output in outputs) {
       try {
-        await output.write(
-          level,
-          fullMessage,
-          metadata: fullMetadata.isEmpty ? null : fullMetadata,
-        );
+        await output.write(level, message, metadata: metadata);
       } catch (_) {
         // A failing output must not take down the database.
       }
@@ -153,7 +172,9 @@ final class ReaxLogger {
       return;
     }
     _closed = true;
-    for (final LogOutput output in _outputs) {
+    // Records logged before this call still reach the outputs.
+    await Future.wait<void>(_writing.toList());
+    for (final LogOutput output in List<LogOutput>.of(_outputs)) {
       try {
         await output.close();
       } catch (_) {

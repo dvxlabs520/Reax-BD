@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import '../errors/exceptions.dart';
 import '../query/query_builder.dart';
 import '../storage/storage_engine.dart';
+import '../util/utf8.dart';
 import 'secondary_index.dart';
 
 /// Decodes the stored bytes of the document under [key] into a map, or
@@ -62,6 +63,10 @@ final class IndexManager {
   /// Loaded definitions keyed by `collection NUL fieldSpec`.
   final Map<String, IndexDefinition> _indexes = {};
 
+  /// Keys of [_indexes] still being backfilled. Writes maintain them, but
+  /// no query uses one: it would miss the documents not reached yet.
+  final Set<String> _building = {};
+
   static String _key(String collection, String fieldSpec) =>
       '$collection\u0000$fieldSpec';
 
@@ -80,10 +85,10 @@ final class IndexManager {
       if (split < 0) {
         throw CorruptionException('Malformed index metadata key', path: null);
       }
-      final String collection = utf8.decode(
+      final String collection = decodeUtf8(
         Uint8List.sublistView(tail, 0, split),
       );
-      final String fieldSpec = utf8.decode(
+      final String fieldSpec = decodeUtf8(
         Uint8List.sublistView(tail, split + 1),
       );
       final IndexDefinition definition = IndexDefinition(
@@ -122,18 +127,37 @@ final class IndexManager {
         throw QueryException('Index ${definition.name} already exists');
       }
       _indexes[mapKey] = definition;
+      _building.add(mapKey);
     });
+    // Called under the pipeline lock before every step that writes.
+    bool ensureNotDropped() {
+      if (!identical(_indexes[mapKey], definition)) {
+        throw QueryException(
+          'Index ${definition.name} was dropped while it was being created',
+        );
+      }
+      return true;
+    }
+
     try {
-      await _deletePostings(definition);
-      await _backfill(definition);
-      await _exclusive(
-        () => _storage.put(
+      await _deletePostings(definition, ensureNotDropped);
+      await _backfill(definition, ensureNotDropped);
+      await _exclusive(() async {
+        ensureNotDropped();
+        await _storage.put(
           IndexKeyCodec.metaKey(definition),
           utf8.encode(jsonEncode({'fields': fields})),
-        ),
-      );
+        );
+        _building.remove(mapKey);
+      });
     } catch (_) {
-      await _exclusive(() async => _indexes.remove(mapKey));
+      await _exclusive(() async {
+        // Not when it was dropped and is being created again by someone else.
+        if (identical(_indexes[mapKey], definition)) {
+          _indexes.remove(mapKey);
+          _building.remove(mapKey);
+        }
+      });
       rethrow;
     }
   }
@@ -157,14 +181,33 @@ final class IndexManager {
       }
       await _storage.delete(IndexKeyCodec.metaKey(definition));
       _indexes.remove(mapKey);
+      _building.remove(mapKey);
     });
-    await _deletePostings(definition);
+    // Created again meanwhile: these are now that index's postings, and
+    // creating it already cleared the old ones.
+    bool recreated = false;
+    await _deletePostings(definition, () {
+      recreated = recreated || _indexes.containsKey(mapKey);
+      return !recreated;
+    });
   }
 
   /// Deletes every posting of [definition], in chunks.
-  Future<void> _deletePostings(IndexDefinition definition) async {
+  ///
+  /// [proceed] runs under the pipeline lock before each chunk; it throws or
+  /// returns false to stop.
+  Future<void> _deletePostings(
+    IndexDefinition definition,
+    bool Function() proceed,
+  ) async {
     final Uint8List head = IndexKeyCodec.entryHead(definition);
     final Uint8List? end = IndexKeyCodec.prefixUpperBound(head);
+    Future<bool> deleteChunk(List<WriteOp> chunk) => _exclusive(() async {
+      if (!proceed()) return false;
+      await _storage.writeBatch(chunk);
+      return true;
+    });
+
     List<WriteOp> batch = [];
     await for (final KeyValue pair in _storage.scan(
       startKey: head,
@@ -172,14 +215,11 @@ final class IndexManager {
     )) {
       batch.add(WriteOp.delete(pair.key));
       if (batch.length >= _backfillBatchSize) {
-        final List<WriteOp> chunk = batch;
-        await _exclusive(() => _storage.writeBatch(chunk));
+        if (!await deleteChunk(batch)) return;
         batch = [];
       }
     }
-    if (batch.isNotEmpty) {
-      await _exclusive(() => _storage.writeBatch(batch));
-    }
+    if (batch.isNotEmpty) await deleteChunk(batch);
   }
 
   /// Whether an index exists whose first field is [field].
@@ -282,6 +322,7 @@ final class IndexManager {
     _IndexPlan? best;
     for (final IndexDefinition definition in _indexes.values) {
       if (definition.collection != collection) continue;
+      if (_building.contains(_key(collection, definition.fieldSpec))) continue;
       final _IndexPlan? plan = _plan(definition, conditions);
       if (plan != null && (best == null || plan.consumed > best.consumed)) {
         best = plan;
@@ -294,6 +335,7 @@ final class IndexManager {
   /// Releases in-memory index state.
   Future<void> close() async {
     _indexes.clear();
+    _building.clear();
   }
 
   // --- internals ---------------------------------------------------------
@@ -304,19 +346,23 @@ final class IndexManager {
   /// under the pipeline lock, so a document changed or deleted while the
   /// backfill runs is indexed by its CURRENT version (or not at all), never
   /// by the stale one the scan saw.
-  Future<void> _backfill(IndexDefinition definition) async {
+  Future<void> _backfill(
+    IndexDefinition definition,
+    bool Function() proceed,
+  ) async {
     final Uint8List start = utf8.encode('${definition.collection}:');
     final Uint8List? end = IndexKeyCodec.prefixUpperBound(start);
     List<Uint8List> keys = [];
 
     Future<void> indexChunk(List<Uint8List> chunk) => _exclusive(() async {
+      if (!proceed()) return;
       final List<WriteOp> batch = [];
       for (final Uint8List key in chunk) {
         final Uint8List? stored = await _storage.get(key);
         if (stored == null) continue;
         final Map<String, dynamic>? document = _decodeDocument(key, stored);
         if (document == null) continue;
-        final String docId = utf8.decode(
+        final String docId = decodeUtf8(
           Uint8List.sublistView(key, start.length),
         );
         batch.add(

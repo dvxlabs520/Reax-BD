@@ -365,7 +365,7 @@ final class _BackgroundReaxDB extends ReaxDB {
         final String key = chunk[i]! as String;
         yield ReaxEntry<T>(
           key: key,
-          value: ReaxDB._cast<T>(key, chunk[i + 1]) as T,
+          value: ReaxDB._castEntry<T>(key, chunk[i + 1]),
           expiresAt: chunk[i + 2] as DateTime?,
         );
       }
@@ -584,12 +584,15 @@ final class _BackgroundReaxDB extends ReaxDB {
   // -- change streams ---------------------------------------------------------
 
   @override
-  Stream<DatabaseChangeEvent> watch(String pattern) {
+  Stream<DatabaseChangeEvent> _watch(String text, WatchKind kind) {
     _ensureOpen();
+    // The engine only filters what it sends: a key or prefix holding a `*`
+    // is a pattern that matches at least itself, and the hub here is exact.
+    final String pattern = kind == WatchKind.prefix ? '$text*' : text;
     // The events come from the engine into this isolate's own hub, which
     // keeps the buffering, pause and overflow behaviour of the local mode.
     // The engine forwards an event only while some pattern here matches it.
-    final Stream<DatabaseChangeEvent> local = _hub.watch(pattern);
+    final Stream<DatabaseChangeEvent> local = _hub.watch(text, kind: kind);
     return Stream<DatabaseChangeEvent>.multi((
       MultiStreamController<DatabaseChangeEvent> controller,
     ) {
@@ -652,16 +655,33 @@ final class _BackgroundReaxDB extends ReaxDB {
   Future<ReaxDB> rekey(EncryptionConfig newEncryption) async {
     _ensureOpen();
     _closing = true;
+    final Completer<void> done = Completer<void>();
+    _rekeying = done.future;
+    try {
+      return await _rekey(newEncryption);
+    } finally {
+      _rekeying = null;
+      done.complete();
+    }
+  }
+
+  /// A rekey in progress. It closes this instance itself, so [close] only
+  /// waits for it, as it does locally.
+  Future<void>? _rekeying;
+
+  @override
+  Future<ReaxDB> _rekey(EncryptionConfig newEncryption) async {
     final _EngineState state;
     try {
       state = await _client.call(_opRekey, newEncryption) as _EngineState;
     } catch (_) {
       // The engine closed its database, as rekey does locally.
-      await close();
+      await (_closeFuture ??= _closeRemote());
       rethrow;
     }
     // This instance is closed, as after a local rekey, and a new one takes
     // over the same engine isolate.
+    _logger.clearOutputs(); // the new instance goes on using them
     await _detach();
     _client.logger = _client.newLogger();
     final _BackgroundReaxDB next = _BackgroundReaxDB._(_client, state);
@@ -674,7 +694,7 @@ final class _BackgroundReaxDB extends ReaxDB {
   @override
   Future<void> close() {
     if (_closed) return Future<void>.value();
-    return _closeFuture ??= _closeRemote();
+    return _rekeying ?? (_closeFuture ??= _closeRemote());
   }
 
   Future<void> _closeRemote() async {
@@ -873,7 +893,7 @@ final class _EngineClient {
     try {
       client._isolate = await Isolate.spawn(
         _engineMain,
-        port.sendPort,
+        (port.sendPort, Isolate.current),
         onExit: port.sendPort,
         errorsAreFatal: false,
         debugName: 'ReaxDB ${p.basename(canonical)}',
@@ -1000,16 +1020,28 @@ final class _EngineClient {
 
 // -- the engine isolate ---------------------------------------------------------
 
-void _engineMain(SendPort caller) {
-  final _EngineHost host = _EngineHost(caller);
+void _engineMain((SendPort, Isolate) opener) {
+  final _EngineHost host = _EngineHost(opener.$1, opener.$2);
   runZonedGuarded(host.start, host.uncaught);
 }
 
 /// Serves one open database to the isolate that opened it.
 final class _EngineHost {
-  _EngineHost(this.caller);
+  _EngineHost(this.caller, this._opener);
 
   final SendPort caller;
+
+  /// The isolate that opened the database.
+  final Isolate _opener;
+
+  /// Set when [_opener] ended without closing the database.
+  bool _orphaned = false;
+
+  /// Set once the open call has arrived.
+  bool _opening = false;
+
+  /// A rekey in progress; the engine must not exit before it finishes.
+  Future<void>? _rekeying;
   late final RawReceivePort _port;
   ReaxDB? _db;
   bool _mirror = false;
@@ -1035,7 +1067,43 @@ final class _EngineHost {
 
   void start() {
     _port = RawReceivePort(_handle, 'ReaxDB engine');
+    // Without this the engine, and the lock on the database, would outlive
+    // an opener that ends without calling close (Android destroying the
+    // FlutterEngine while the process lives on, for one).
+    _opener.addOnExitListener(_port.sendPort, response: _openerExited);
     caller.send(_port.sendPort);
+  }
+
+  static const String _openerExited = 'opener exited';
+
+  /// Closes the database and ends this isolate, with nobody to tell.
+  Future<void> _abandon() async {
+    _orphaned = true;
+    // These wait for messages that will never come.
+    for (final Completer<void> body in _bodies.values.toList()) {
+      if (!body.isCompleted) body.completeError(const _RemoteBodyFailed());
+    }
+    final Completer<void>? upgrade = _upgrade;
+    if (upgrade != null && !upgrade.isCompleted) {
+      upgrade.completeError(const _RemoteBodyFailed());
+    }
+    if (_db == null && _opening) return; // _opOpen comes back here
+    try {
+      await shutDown();
+    } finally {
+      _port.close();
+      Isolate.exit();
+    }
+  }
+
+  /// Closes the database once a running rekey is done with it.
+  Future<void> shutDown() async {
+    for (final _Cursor cursor in _cursors.values) {
+      unawaited(cursor.cancel());
+    }
+    _cursors.clear();
+    await _rekeying;
+    await _db?.close();
   }
 
   void uncaught(Object error, StackTrace stack) {
@@ -1048,6 +1116,10 @@ final class _EngineHost {
   }
 
   void _handle(Object? raw) {
+    if (raw == _openerExited) {
+      unawaited(_abandon());
+      return;
+    }
     final List<Object?> m = raw! as List<Object?>;
     final int id = m[0]! as int;
     final _Op op = m[1]! as _Op;
@@ -1120,8 +1192,9 @@ final class _EngineHost {
       db._onApplied = (List<String> keys, List<Uint8List?> envelopes) =>
           caller.send(<Object?>[_evMirror, keys, envelopes]);
     }
+    db._hub.tapFilter = _patterns.matches;
     db._hub.tap = (DatabaseChangeEvent event) {
-      if (_patterns.matches(event.key)) _send(<Object?>[_evChange, event]);
+      _send(<Object?>[_evChange, event]);
     };
   }
 
@@ -1150,6 +1223,7 @@ final class _EngineHost {
     attach(db);
     final Completer<void> done = _upgrade = Completer<void>();
     caller.send(<Object?>[_evUpgrade, from, to, await describe(db)]);
+    if (_orphaned) done.completeError(const _RemoteBodyFailed());
     try {
       await done.future;
     } finally {
@@ -1183,7 +1257,10 @@ final class _PatternSet {
       final (RegExp, int)? glob = _globs[pattern];
       _globs[pattern] = (
         glob?.$1 ??
-            RegExp('^${pattern.split('*').map(RegExp.escape).join('.*')}\$'),
+            RegExp(
+              '^${pattern.split('*').map(RegExp.escape).join('.*')}\$',
+              dotAll: true,
+            ),
         (glob?.$2 ?? 0) + 1,
       );
     }
@@ -1273,6 +1350,7 @@ final class _RemoteBodyFailed implements Exception {
 Future<Object?> _opOpen(_EngineHost host, List<Object?> m) async {
   final _BackgroundOptions o = m[2]! as _BackgroundOptions;
   host._mirror = o.keepInMemory;
+  host._opening = true;
   bool upgraded = false;
   try {
     final ReaxDB db = await ReaxDB._openLocal(
@@ -1307,6 +1385,7 @@ Future<Object?> _opOpen(_EngineHost host, List<Object?> m) async {
       encryptionKey: o.encryptionKey,
     );
     host.attach(db);
+    if (host._orphaned) unawaited(host._abandon());
     // After an upgrade the caller already holds the values, kept current.
     return await host.describe(db, withMemory: !upgraded);
   } catch (_) {
@@ -1328,18 +1407,21 @@ Object? _opUpgradeDone(_EngineHost host, List<Object?> m) {
 
 Future<Object?> _opClose(_EngineHost host, List<Object?> m) async {
   host._exitWith = m[0]! as int;
-  for (final _Cursor cursor in host._cursors.values) {
-    unawaited(cursor.cancel());
-  }
-  host._cursors.clear();
-  await host._db?.close();
+  await host.shutDown();
   return null;
 }
 
 Future<Object?> _opRekey(_EngineHost host, List<Object?> m) async {
-  final ReaxDB next = await host.db.rekey(m[2]! as EncryptionConfig);
-  host.attach(next);
-  return host.describe(next);
+  final Completer<void> done = Completer<void>();
+  host._rekeying = done.future;
+  try {
+    final ReaxDB next = await host.db.rekey(m[2]! as EncryptionConfig);
+    host.attach(next);
+    return await host.describe(next);
+  } finally {
+    host._rekeying = null;
+    done.complete();
+  }
 }
 
 /// Nothing: the reply brings the counters, as every reply does.
@@ -1397,6 +1479,7 @@ Future<Object?> _opTransaction(_EngineHost host, List<Object?> m) {
   final int call = m[2]! as int;
   return host.db.transaction<Object?>(
     (ReaxTransaction tx) async {
+      if (host._orphaned) throw const _RemoteBodyFailed();
       final int handle = host._nextHandle++;
       final Completer<void> body = Completer<void>();
       host._transactions[handle] = tx;

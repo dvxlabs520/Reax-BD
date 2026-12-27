@@ -223,7 +223,7 @@ final class AggregationBuilder {
         num sum = 0;
         for (final Map<String, dynamic> doc in documents) {
           final dynamic value = extractFieldValue(doc, spec.field!);
-          if (value is num) sum += value;
+          if (value is num) sum = _add(sum, value);
         }
         return AggregationResult(
           function: spec.function,
@@ -232,7 +232,7 @@ final class AggregationBuilder {
         );
 
       case AggregationFunction.avg:
-        num sum = 0;
+        double sum = 0;
         int count = 0;
         for (final Map<String, dynamic> doc in documents) {
           final dynamic value = extractFieldValue(doc, spec.field!);
@@ -283,10 +283,16 @@ final class AggregationBuilder {
 
       case AggregationFunction.distinct:
         final List<dynamic> distinctValues = [];
+        final Map<String, List<dynamic>> buckets = {};
         for (final Map<String, dynamic> doc in documents) {
           final dynamic value = extractFieldValue(doc, spec.field!);
           if (value == null) continue;
-          if (!distinctValues.any((dynamic v) => valuesEqual(v, value))) {
+          final List<dynamic> seen = buckets.putIfAbsent(
+            totalOrderBucket(value),
+            () => <dynamic>[],
+          );
+          if (!seen.any((dynamic v) => valuesEqual(v, value))) {
+            seen.add(value);
             distinctValues.add(value);
           }
         }
@@ -298,6 +304,15 @@ final class AggregationBuilder {
         );
     }
   }
+}
+
+/// `a + b`, as a double when the sum of two ints does not fit in 64 bits
+/// instead of wrapping around to a wrong number.
+num _add(num a, num b) {
+  if (a is! int || b is! int) return a + b;
+  final int sum = a + b;
+  final bool overflowed = (a ^ sum) & (b ^ sum) < 0;
+  return overflowed ? a.toDouble() + b.toDouble() : sum;
 }
 
 final class _AggregationSpec {

@@ -5,6 +5,97 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.1] - 2026-12-27
+
+The result of a full review of the package. Nothing in the API or the file
+format changes. Updating is recommended for everyone, above all if you use
+indexes, `background: true` or `rekey`.
+
+**If you use indexes**, read this once: documents written by an earlier
+version as a `Map<dynamic, dynamic>`, or with nested objects that have a
+`toJson` method, may be missing from an index. Rebuild it with `dropIndex`
+followed by `createIndex`. Documents written as plain `Map<String, dynamic>`
+are not affected, unless you changed the map before its `put` finished.
+
+### Fixed
+
+Data:
+
+- Indexes and change events are built from the stored document, not from the
+  object passed to `put`. Queries on an index missed the documents described
+  above.
+- A batch or transaction cut short by a power loss is discarded on the next
+  open, but could come back, incomplete, after a later session was killed.
+- Queries that run while `createIndex` is working no longer use the unfinished
+  index, and dropping an index while it is created no longer leaves a broken
+  one.
+- `rekey`, `changePassphrase` and `importFrom(overwrite: true)` deleted files
+  of the app stored in the database directory. They are kept now.
+- After a restore interrupted by a crash, a file created in the empty
+  directory made the next open delete the only copy of the database.
+- A lost `MANIFEST` file is reported as corruption. The data files were
+  deleted as leftovers before.
+- A key or string that starts with U+FEFF keeps that character, and a string
+  value with half of a surrogate pair is stored exactly.
+- `query.update` keeps the expiry of the documents it changes.
+- A power loss during a change of log file could leave a database that did not
+  open, with `SyncMode.os` or `SyncMode.none`.
+- What a failed write leaves on disk when it cannot be undone no longer comes
+  back once a later write has succeeded, and no longer stops the database from
+  opening.
+- With `LegacyMigrationMode.off`, a directory with ReaxDB 1.x log files did
+  not open. It does now, and `rekey` keeps the 1.x files.
+- A wrong `legacyEncryptionKey` for a 1.x database in xor mode is refused. It
+  could migrate a few damaged values and skip the rest.
+
+Hangs, locks and isolates:
+
+- Reads no longer hang when a data file cannot be opened, for example with too
+  many open files.
+- If the isolate that opened a `background: true` database ends without
+  closing it, the engine closes the database. It kept the lock until the
+  process ended.
+- Closing a `background: true` database with a `FileLogOutput` no longer
+  raises an unhandled error, and `close()` waits for a `rekey` in progress.
+- A request that closes several deadlocks at once has all of them resolved.
+- `exportTo` and `importFrom` with a passphrase derive the key in another
+  isolate instead of blocking the app for up to a second.
+- An open that fails releases its files, and a lock file that cannot be opened
+  is an error instead of being ignored.
+
+Queries and values:
+
+- `orderBy` orders equal values by id, so pages are stable.
+- `avg` and `sum` do not overflow, and joins and indexes compare integers
+  beyond 2^53 exactly.
+- `aggregate(distinct)` takes linear time, `limit` accepts any value, and a
+  document with an empty id is indexed.
+- `compareAndSwap` accepts typed literals such as `{'v': 1}`;
+  `get<List<int>>` works for any list of ints; `scan<int>` over a stored null
+  throws `SerializationException`.
+- `importEntries(skipExisting: true)` skips a key repeated in the source.
+- `watchKey` and `watchPrefix` take a `*` literally, patterns match keys with
+  line breaks, and events queued by a paused listener are delivered when the
+  database closes. In `SimpleReaxDB.query`, `?` matches one character.
+
+Backups, logs and space:
+
+- `importFrom` refuses an archive that is not encrypted when
+  `archiveEncryption` is given, and one whose record count does not match. It
+  accepts a path that ends in `/` and follows links.
+- `compact` reclaims the space of deleted entries in one pass.
+- Temporary copies left by an interrupted `rekey` or `importFrom` are deleted
+  on open once they are a day old.
+- `FileLogOutput` writes every record, also after a `rekey`.
+- Error messages about conflicts and lock timeouts no longer contain the key.
+- When only the extra fsync of `put(sync: ...)` fails, reads, scans, indexes
+  and events agree, and the error is a `StorageException`.
+
+### Changed
+
+- The example app builds again for iOS, macOS and Android with current tools,
+  and CI builds it on every change.
+
 ## [2.7.0] - 2026-11-20
 
 ### Added

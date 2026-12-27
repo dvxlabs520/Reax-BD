@@ -70,13 +70,26 @@ final class Manifest {
   /// Opens the manifest in [directory], creating an initial one if missing.
   ///
   /// A leftover `MANIFEST.tmp` from an interrupted update is discarded.
-  /// Throws [CorruptionException] if an existing manifest fails validation.
+  /// Throws [CorruptionException] if an existing manifest fails validation
+  /// or if it is missing while the directory holds tables.
   static Future<Manifest> open(String directory) async {
     await Directory(directory).create(recursive: true);
     final tmp = File(p.join(directory, '$_fileName.tmp'));
     if (await tmp.exists()) await tmp.delete();
     final file = File(p.join(directory, _fileName));
     if (!await file.exists()) {
+      // The manifest is created before the first table, so tables without
+      // one mean it was lost (an incomplete copy of the directory, say).
+      // Starting empty would delete them all as leftovers.
+      await for (final e in Directory(directory).list()) {
+        if (e is File && e.path.endsWith('.sst')) {
+          throw CorruptionException(
+            'The $_fileName file is missing but the directory holds data '
+            'files. Nothing was changed; restore the whole directory',
+            path: file.path,
+          );
+        }
+      }
       final m = Manifest._(directory, const ManifestState.initial());
       await m.update(m._state);
       return m;

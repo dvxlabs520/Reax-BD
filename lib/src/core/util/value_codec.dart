@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../errors/exceptions.dart';
+import 'utf8.dart';
 
 /// Self-describing binary encoding for user values.
 ///
@@ -63,7 +64,11 @@ abstract final class ValueCodec {
       return Uint8List.fromList(const <int>[tagNull]);
     }
     if (value is String) {
-      return _tagged(tagString, utf8.encode(value));
+      // UTF-8 cannot hold half of a surrogate pair (a string cut in the
+      // middle of an emoji) and would store U+FFFD instead; JSON escapes it.
+      return hasLoneSurrogate(value)
+          ? _tagged(tagJson, utf8.encode(jsonEncode(value)))
+          : _tagged(tagString, utf8.encode(value));
     }
     if (value is int) {
       final ByteData data = ByteData(9)
@@ -116,7 +121,7 @@ abstract final class ValueCodec {
         return null;
       case tagString:
         try {
-          return utf8.decode(Uint8List.sublistView(bytes, 1));
+          return decodeUtf8(Uint8List.sublistView(bytes, 1));
         } catch (error) {
           throw SerializationException(
             'Stored string value is not valid UTF-8',
@@ -223,6 +228,21 @@ abstract final class RecordEnvelope {
       ).setInt64(0, expiresAt.millisecondsSinceEpoch, Endian.little);
     }
     out.setRange(headerLength, out.length, payload);
+    return out;
+  }
+
+  /// A copy of the envelope [bytes] that expires at [expiresAt].
+  static Uint8List withExpiry(Uint8List bytes, DateTime expiresAt) {
+    final int offset = _payloadOffset(bytes);
+    final Uint8List out = Uint8List(10 + bytes.length - offset);
+    out[0] = formatVersion;
+    out[1] = flagHasExpiry;
+    ByteData.sublistView(
+      out,
+      2,
+      10,
+    ).setInt64(0, expiresAt.millisecondsSinceEpoch, Endian.little);
+    out.setRange(10, out.length, bytes, offset);
     return out;
   }
 

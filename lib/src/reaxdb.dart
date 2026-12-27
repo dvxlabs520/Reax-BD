@@ -34,9 +34,10 @@ import 'core/storage/storage_engine.dart';
 import 'core/streams/reactive_stream.dart';
 import 'core/transactions/transaction_manager.dart';
 import 'core/util/record_codec.dart' show Crc32;
+import 'core/util/utf8.dart';
 import 'core/util/value_codec.dart';
 import 'core/util/varint.dart';
-import 'core/wal/write_ahead_log.dart' show SyncMode;
+import 'core/wal/write_ahead_log.dart' show SyncMode, WriteAheadLog;
 import 'domain/entities/database_entity.dart';
 import 'legacy/legacy_migrator.dart';
 import 'simple_api.dart';
@@ -172,6 +173,7 @@ final class ReaxDB {
   _DatabaseHeader _header;
   bool _closed = false;
   bool _closing = false;
+  bool _keepLogOutputs = false;
   Future<void>? _closeFuture;
 
   /// Serializes pipeline writes against snapshot operations (export,
@@ -508,9 +510,10 @@ final class ReaxDB {
           reopen: (EncryptionConfig newEncryption) => _openLocal(
             path: path,
             encryption: newEncryption,
-            syncMode: syncMode,
-            memtableSizeBytes: memtableSizeBytes,
-            cacheMaxEntries: cacheMaxEntries,
+            // The values in use, which may come from the 1.x `config`.
+            syncMode: effectiveSyncMode,
+            memtableSizeBytes: effectiveMemtableSizeBytes,
+            cacheMaxEntries: effectiveCacheMaxEntries,
             cacheMaxMemoryBytes: cacheMaxMemoryBytes,
             cacheDefaultTtl: cacheDefaultTtl,
             changeStreamBufferSize: changeStreamBufferSize,
@@ -534,7 +537,10 @@ final class ReaxDB {
           await db._runUpgrade(header.schemaVersion, schemaVersion, onUpgrade);
         }
         if (migrationReport != null) {
-          await logger.info(_describeMigration(migrationReport));
+          final String summary = _describeMigration(migrationReport);
+          await (migrationReport.isClean
+              ? logger.info(summary)
+              : logger.warning(summary));
         }
         await logger.info('Database opened at $canonical');
         return db;
@@ -880,7 +886,7 @@ final class ReaxDB {
       _path,
       () => _storage.forEachOldestFirst((Uint8List key, Uint8List? value) {
         if (key.isEmpty || key[0] == 0x00) return; // index key space
-        final String userKey = utf8.decode(key);
+        final String userKey = decodeUtf8(key);
         if (value == null) {
           memory.remove(userKey);
           return;
@@ -1109,9 +1115,25 @@ final class ReaxDB {
   static T? _cast<T>(String key, Object? value) {
     if (value == null) return null;
     if (value is T) return value as T;
+    // A list of ints is stored as bytes or as JSON depending on its values;
+    // both read back as the `List<int>` that was written.
+    if (value is List && <int>[] is T && value.every((Object? v) => v is int)) {
+      return List<int>.from(value) as T;
+    }
     throw SerializationException(
       'Value stored under ${Redaction.key(key)} is a ${value.runtimeType}, '
       'which is not a $T',
+    );
+  }
+
+  /// [_cast] for an entry of a scan, whose value cannot be left out: a
+  /// stored null needs a nullable [T].
+  static T _castEntry<T>(String key, Object? value) {
+    final T? cast = _cast<T>(key, value);
+    if (cast is T) return cast;
+    throw SerializationException(
+      'Value stored under ${Redaction.key(key)} is null, which is not a $T. '
+      'Scan with a nullable type to read it',
     );
   }
 
@@ -1204,7 +1226,7 @@ final class ReaxDB {
       }
       if (limit != null && yielded >= limit) return;
       yielded++;
-      yield utf8.decode(pair.key);
+      yield decodeUtf8(pair.key);
     }
   }
 
@@ -1242,7 +1264,7 @@ final class ReaxDB {
     )) {
       yield ReaxEntry<T>(
         key: entry.key,
-        value: _cast<T>(entry.key, copyValue(entry.value.value)) as T,
+        value: _castEntry<T>(entry.key, copyValue(entry.value.value)),
         expiresAt: entry.value.expiresAt,
       );
     }
@@ -1265,10 +1287,10 @@ final class ReaxDB {
       if (record.isExpiredAt(now)) continue;
       if (limit != null && yielded >= limit) return;
       yielded++;
-      final String key = utf8.decode(pair.key);
+      final String key = decodeUtf8(pair.key);
       yield ReaxEntry<T>(
         key: key,
-        value: _cast<T>(key, record.value) as T,
+        value: _castEntry<T>(key, record.value),
         expiresAt: record.expiresAt,
       );
     }
@@ -1303,7 +1325,8 @@ final class ReaxDB {
         // The previous value, from memory when every value is kept there.
         final MemoryEntry? remembered = memory?[mutation.key];
         final Uint8List? stored =
-            memory == null && (indexed || mutation.onlyIfExpired)
+            memory == null &&
+                (indexed || mutation.onlyIfExpired || mutation.keepsExpiry)
             ? await _storage.get(keyBytes)
             : null;
 
@@ -1320,6 +1343,16 @@ final class ReaxDB {
           if (!stillExpired) continue;
         }
 
+        if (mutation.keepsExpiry) {
+          mutation.setExpiry(
+            memory != null
+                ? remembered?.expiresAt
+                : stored == null
+                ? null
+                : RecordEnvelope.peekExpiry(_toEnvelope(stored, keyBytes)),
+          );
+        }
+
         if (indexed) {
           final Object? rememberedValue = remembered?.value;
           ops.addAll(
@@ -1333,9 +1366,7 @@ final class ReaxDB {
                   : stored == null
                   ? null
                   : _decodeStoredDocument(stored, keyBytes),
-              newDoc: mutation.value is Map<String, dynamic>
-                  ? mutation.value as Map<String, dynamic>
-                  : null,
+              newDoc: mutation.storedDocument,
             ),
           );
         }
@@ -1355,8 +1386,19 @@ final class ReaxDB {
       ]);
 
       // 3. Optional per-write durability escalation.
+      //
+      // The batch is applied whatever happens here, so a failed fsync is
+      // reported only after the steps below: otherwise the cache would keep
+      // the old value while scans return the new one.
+      Object? syncError;
+      StackTrace? syncStack;
       if (sync != null && sync.index > _syncMode.index) {
-        await _storage.syncTo(sync);
+        try {
+          await _guardIo(_path, () => _storage.syncTo(sync));
+        } catch (error, stack) {
+          syncError = error;
+          syncStack = stack;
+        }
       }
 
       // 4. Cache, only now that the data is durable.
@@ -1398,15 +1440,17 @@ final class ReaxDB {
 
       // 5. Change events, only after the durability point.
       for (final _Mutation mutation in applied) {
+        if (!_hub.isWatched(mutation.key)) continue;
         _hub.publish(
           DatabaseChangeEvent(
             type: mutation.isDelete ? ChangeType.delete : ChangeType.put,
             key: mutation.key,
-            value: mutation.isDelete ? null : mutation.value,
+            value: mutation.storedValue,
             timestamp: now,
           ),
         );
       }
+      if (syncError != null) Error.throwWithStackTrace(syncError, syncStack!);
       return applied.length;
     });
   }
@@ -1448,6 +1492,18 @@ final class ReaxDB {
         for (final MapEntry<String, Object?> e in entries.entries)
           _Mutation.put(e.key, e.value, expiry),
       ], sync: sync),
+    );
+  }
+
+  /// [putBatch] for values that update existing entries: each entry keeps
+  /// the expiry it has when the batch is written.
+  Future<void> _updateBatch(Map<String, Object?> entries) {
+    _ensureOpen();
+    return _track(
+      () => _applyMutations(<_Mutation>[
+        for (final MapEntry<String, Object?> e in entries.entries)
+          _Mutation.update(e.key, e.value),
+      ]),
     );
   }
 
@@ -1502,8 +1558,11 @@ final class ReaxDB {
     );
 
     List<MapEntry<String, Object?>> batch = <MapEntry<String, Object?>>[];
+    // Keys in [batch], so skipExisting also sees what is not written yet.
+    final Set<String> batchKeys = <String>{};
 
     Future<void> flush() async {
+      batchKeys.clear();
       if (batch.isEmpty) return;
       final List<MapEntry<String, Object?>> pending = batch;
       batch = <MapEntry<String, Object?>>[];
@@ -1536,10 +1595,11 @@ final class ReaxDB {
     await for (final MapEntry<String, Object?> entry in entries) {
       if (skipExisting) {
         try {
-          if (await exists(entry.key)) {
+          if (batchKeys.contains(entry.key) || await exists(entry.key)) {
             skipped++;
             continue;
           }
+          batchKeys.add(entry.key);
         } on InvalidKeyException catch (error) {
           fail(entry.key, error);
           continue;
@@ -1595,7 +1655,7 @@ final class ReaxDB {
         startKey: _userKeySpaceStart,
       )) {
         if (RecordEnvelope.isExpired(_toEnvelope(pair.value, pair.key), now)) {
-          expired.add(utf8.decode(pair.key));
+          expired.add(decodeUtf8(pair.key));
         }
       }
       int reclaimed = 0;
@@ -1745,7 +1805,9 @@ final class ReaxDB {
   }) {
     _ensureOpen();
     return transaction<bool>((ReaxTransaction tx) async {
-      final T? current = await tx.get<T>(key);
+      // Untyped: T is inferred from the arguments, so a literal such as
+      // {'v': 1} makes it Map<String, int>, which no stored map is.
+      final Object? current = await tx.get<Object?>(key);
       // Structural comparison: maps and lists read back from storage are
       // new objects, so identity (`!=`) would never match them.
       if (!valuesEqual(current, expectedValue)) return false;
@@ -1829,16 +1891,22 @@ final class ReaxDB {
   ///
   /// `*` matches everything, `prefix*` matches by prefix, and any other
   /// pattern without `*` matches that exact key.
-  Stream<DatabaseChangeEvent> watch(String pattern) {
+  Stream<DatabaseChangeEvent> watch(String pattern) =>
+      _watch(pattern, WatchKind.pattern);
+
+  /// Streams change events for exactly [key], even when it contains a `*`.
+  Stream<DatabaseChangeEvent> watchKey(String key) =>
+      _watch(key, WatchKind.key);
+
+  /// Streams change events for keys starting with [prefix], taken literally
+  /// even when it contains a `*`.
+  Stream<DatabaseChangeEvent> watchPrefix(String prefix) =>
+      _watch(prefix, WatchKind.prefix);
+
+  Stream<DatabaseChangeEvent> _watch(String text, WatchKind kind) {
     _ensureOpen();
-    return _hub.watch(pattern);
+    return _hub.watch(text, kind: kind);
   }
-
-  /// Streams change events for exactly [key].
-  Stream<DatabaseChangeEvent> watchKey(String key) => watch(key);
-
-  /// Streams change events for keys starting with [prefix].
-  Stream<DatabaseChangeEvent> watchPrefix(String prefix) => watch('$prefix*');
 
   /// Streams change events for the documents of [collection].
   Stream<DatabaseChangeEvent> watchCollection(String collection) =>
@@ -2031,9 +2099,8 @@ final class ReaxDB {
   /// `EncryptionConfig.aes256(...)` or
   /// `EncryptionConfig.aes256FromPassphrase(...)` to encrypt every record
   /// (keys included) with AES-256-GCM; [importFrom] then needs the same
-  /// configuration as `archiveEncryption`. The file is created with the
-  /// process's default permissions; keep backups somewhere only your app can
-  /// read.
+  /// configuration as `archiveEncryption`. Only the owner of the file can
+  /// read it (mode 0600; Windows applies the folder's permissions).
   ///
   /// Writes are blocked for the duration of the snapshot scan, so the
   /// archive is a point-in-time image rather than a fuzzy copy. Returns the
@@ -2072,6 +2139,25 @@ final class ReaxDB {
   Future<ReaxDB> rekey(EncryptionConfig newEncryption) async {
     _ensureOpen();
     _closing = true;
+    // The database opened at the end logs to the same outputs, so closing
+    // this one must leave them open unless that open never happens.
+    final List<LogOutput> outputs = _logger.outputs;
+    _keepLogOutputs = true;
+    try {
+      return await _rekey(newEncryption);
+    } catch (_) {
+      for (final LogOutput output in outputs) {
+        try {
+          await output.close();
+        } catch (_) {
+          // The rekey error is the one to report.
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<ReaxDB> _rekey(EncryptionConfig newEncryption) async {
     final Random random = Random.secure();
     final EncryptionConfig transport = EncryptionConfig.aes256(
       key: Uint8List.fromList(
@@ -2135,7 +2221,9 @@ final class ReaxDB {
   ///
   /// [encryption] configures the restored database. [archiveEncryption] is
   /// the configuration the archive was exported with, required for an
-  /// encrypted archive. Index definitions recorded in the archive are
+  /// encrypted archive; with it, an archive that is not encrypted is refused.
+  /// Files that are not ReaxDB's in a replaced directory are kept. Index
+  /// definitions recorded in the archive are
   /// recreated and backfilled. Returns the restored database, open.
   static Future<ReaxDB> importFrom({
     required String archivePath,
@@ -2205,6 +2293,7 @@ final class ReaxDB {
       _instances.remove(_path);
       await step(_lockFile.release);
       await step(() => _logger.info('Database closed'));
+      if (_keepLogOutputs) _logger.clearOutputs();
       await step(_logger.close);
       _closed = true;
       _closing = false;
@@ -2314,33 +2403,64 @@ final class ReaxTransaction {
 
 /// One buffered mutation flowing through the write pipeline.
 final class _Mutation {
-  _Mutation.put(this.key, this.value, this.expiresAt)
+  _Mutation.put(this.key, Object? value, this.expiresAt)
     : envelope = RecordEnvelope.encode(value, expiresAt: expiresAt),
       isDelete = false,
-      onlyIfExpired = false;
+      onlyIfExpired = false,
+      keepsExpiry = false;
+
+  /// A put that keeps the expiry the entry has when the pipeline applies it.
+  _Mutation.update(this.key, Object? value)
+    : envelope = RecordEnvelope.encode(value),
+      expiresAt = null,
+      isDelete = false,
+      onlyIfExpired = false,
+      keepsExpiry = true;
 
   _Mutation.delete(this.key)
-    : value = null,
-      envelope = null,
+    : envelope = null,
       expiresAt = null,
       isDelete = true,
-      onlyIfExpired = false;
+      onlyIfExpired = false,
+      keepsExpiry = false;
 
   /// A delete that is skipped unless the stored entry is expired when the
   /// pipeline applies it (TTL reclamation).
   _Mutation.deleteIfExpired(this.key)
-    : value = null,
-      envelope = null,
+    : envelope = null,
       expiresAt = null,
       isDelete = true,
-      onlyIfExpired = true;
+      onlyIfExpired = true,
+      keepsExpiry = false;
 
   final String key;
-  final Object? value;
-  final Uint8List? envelope;
-  final DateTime? expiresAt;
+  Uint8List? envelope;
+  DateTime? expiresAt;
   final bool isDelete;
   final bool onlyIfExpired;
+  final bool keepsExpiry;
+
+  /// The value as a later read returns it, or null for a delete.
+  ///
+  /// Decoded from [envelope] and never the object the caller passed: that
+  /// one can differ from what is stored (a `Map<dynamic, dynamic>`, nested
+  /// objects with a `toJson`) and can change after the call. Indexing or
+  /// publishing it would describe a document that is not in the database.
+  late final Object? storedValue = isDelete
+      ? null
+      : RecordEnvelope.decode(envelope!).value;
+
+  /// [storedValue] when it is a document, else null.
+  Map<String, dynamic>? get storedDocument {
+    final Object? value = storedValue;
+    return value is Map<String, dynamic> ? value : null;
+  }
+
+  void setExpiry(DateTime? expiry) {
+    if (expiry == null) return;
+    expiresAt = expiry;
+    envelope = RecordEnvelope.withExpiry(envelope!, expiry);
+  }
 }
 
 /// The exclusive lock on a database directory.
@@ -2387,6 +2507,14 @@ final class _DatabaseLock implements Finalizable {
           'directory through a different path. Close that instance first; '
           'only one may write a database at a time.',
           path: canonical,
+        );
+      }
+      if (result == NativeIo.lockUnopenable) {
+        // Going on without it could let two isolates write one database.
+        throw StorageException(
+          'Cannot open the lock file of the database. Check that this '
+          'process may write to it',
+          path: isolateLock.path,
         );
       }
       // lockUnsupported: this file system has no flock; the process-level
@@ -2497,7 +2625,7 @@ final class _DocumentAddress {
 
   static _DocumentAddress? parse(String key) {
     final int separator = key.indexOf(':');
-    if (separator <= 0 || separator == key.length - 1) return null;
+    if (separator <= 0) return null;
     return _DocumentAddress(
       key.substring(0, separator),
       key.substring(separator + 1),
@@ -2616,7 +2744,7 @@ final class _FacadeDocumentStore implements DocumentStore {
     Map<String, Map<String, dynamic>> documents,
   ) => documents.isEmpty
       ? Future<void>.value()
-      : _db.putBatch(<String, Object?>{
+      : _db._updateBatch(<String, Object?>{
           for (final MapEntry<String, Map<String, dynamic>> e
               in documents.entries)
             '$collection:${e.key}': e.value,

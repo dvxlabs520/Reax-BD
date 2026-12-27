@@ -101,10 +101,12 @@ final class SimpleReaxDB {
   ///
   /// `*` matches everything and `prefix*` matches by prefix; both are served
   /// by an ordered range scan. Any other pattern is applied as a glob over a
-  /// full key scan.
+  /// full key scan, where `?` matches exactly one character.
   Future<List<String>> query(String pattern) async {
     if (pattern == '*') return _db.keys().toList();
-    if (pattern.indexOf('*') == pattern.length - 1 && pattern.length > 1) {
+    if (pattern.indexOf('*') == pattern.length - 1 &&
+        pattern.length > 1 &&
+        !pattern.contains('?')) {
       return _db
           .keys(prefix: pattern.substring(0, pattern.length - 1))
           .toList();
@@ -113,7 +115,8 @@ final class SimpleReaxDB {
       return await _db.exists(pattern) ? <String>[pattern] : <String>[];
     }
     final RegExp regex = RegExp(
-      '^${pattern.split(RegExp(r'[*?]')).map(RegExp.escape).join('.*')}\$',
+      '^${pattern.splitMapJoin(RegExp(r'[*?]'), onMatch: (Match m) => m[0] == '*' ? '.*' : '.', onNonMatch: RegExp.escape)}\$',
+      dotAll: true, // a key may hold a line break
     );
     return <String>[
       await for (final String key in _db.keys())

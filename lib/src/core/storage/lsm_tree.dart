@@ -639,7 +639,25 @@ final class LsmTree {
         for (final h in sourceTables.reversed) h.table.scanAll(),
         for (final h in overlapping) h.table.scanAll(),
       ];
-      final dropTombstones = targetLevel >= maxLevels - 1;
+      // A tombstone is only needed while a deeper level may still hold the
+      // key it deletes.
+      for (final h in overlapping) {
+        if (ByteKey.compareBytes(h.table.minKey, minKey!) < 0) {
+          minKey = h.table.minKey;
+        }
+        if (ByteKey.compareBytes(h.table.maxKey, maxKey!) > 0) {
+          maxKey = h.table.maxKey;
+        }
+      }
+      final dropTombstones = !levels
+          .skip(targetLevel + 1)
+          .any(
+            (level) => level.any(
+              (h) =>
+                  ByteKey.compareBytes(h.table.maxKey, minKey!) >= 0 &&
+                  ByteKey.compareBytes(h.table.minKey, maxKey!) <= 0,
+            ),
+          );
 
       var pending = <SSTableEntry>[];
       var pendingBytes = 0;

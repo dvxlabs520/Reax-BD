@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import '../../domain/entities/transaction_entity.dart';
 import '../errors/exceptions.dart';
+import '../logging/redaction.dart';
 import '../storage/storage_engine.dart';
 import 'lock_manager.dart';
 
@@ -478,7 +479,7 @@ final class TransactionManager {
       if (!same) {
         throw TransactionConflictException(
           'Read-set validation failed for transaction ${tx.id}: '
-          'key "${entry.key}" changed after it was read',
+          '${Redaction.key(entry.key)} changed after it was read',
           transactionId: tx.id,
         );
       }
@@ -492,7 +493,7 @@ final class TransactionManager {
       if (_versionOf(entry.key) != entry.value) {
         throw TransactionConflictException(
           'Optimistic validation failed for transaction ${tx.id}: '
-          'key "${entry.key}" was modified concurrently',
+          '${Redaction.key(entry.key)} was modified concurrently',
           transactionId: tx.id,
         );
       }

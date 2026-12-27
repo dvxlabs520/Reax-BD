@@ -25,6 +25,7 @@ import 'unit/permissions_test.dart' as permissions;
 import 'unit/query_batch_test.dart' as query_batch;
 import 'unit/reaxdb_test.dart' as reaxdb;
 import 'unit/regression_2_1_test.dart' as regression_2_1;
+import 'unit/regression_2_7_1_test.dart' as regression_2_7_1;
 import 'unit/rekey_test.dart' as rekey;
 
 void main() {
@@ -40,6 +41,7 @@ void main() {
   group('query batch', query_batch.main);
   group('reaxdb', reaxdb.main);
   group('regression 2.1', regression_2_1.main);
+  group('regression 2.7.1', regression_2_7_1.main);
   group('rekey', rekey.main);
   group('compaction stress', compaction_stress.main);
   group('concurrency stress', concurrency_stress.main);

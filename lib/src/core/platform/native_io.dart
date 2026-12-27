@@ -134,11 +134,12 @@ final class NativeIo {
   ///
   /// Returns the file descriptor holding the lock, [lockBusy] when another
   /// open file description holds it (another process, another isolate, or
-  /// another open of the same directory in this isolate), or [lockUnsupported]
-  /// when the file system does not support `flock`.
+  /// another open of the same directory in this isolate), [lockUnopenable]
+  /// when the file cannot be opened, or [lockUnsupported] when the file
+  /// system does not support `flock`.
   int tryLockExclusive(String path) {
     final int fd = _openPath(path, _oRdwr);
-    if (fd < 0) return lockUnsupported;
+    if (fd < 0) return lockUnopenable;
     if (_flock(fd, _lockEx | _lockNb) == 0) return fd;
     final int errno = _lastErrno;
     _close(fd);
@@ -183,6 +184,10 @@ final class NativeIo {
 
   /// [tryLockExclusive] result: `flock` cannot be used on this file.
   static const int lockUnsupported = -3;
+
+  /// [tryLockExclusive] result: the file could not be opened (permissions,
+  /// or no descriptors left), so nothing is known about the lock.
+  static const int lockUnopenable = -4;
 }
 
 /// fsyncs the directory [path] when the platform allows it.
