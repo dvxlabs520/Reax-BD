@@ -62,13 +62,14 @@ reproduce or vary this.
 
 ## ReaxDB and Hive
 
-Measured on 27 December 2026 with ReaxDB 2.8.0, on the same machine as
+Measured on 27 December 2026 with ReaxDB 2.8.1, on the same machine as
 everything else on this page (now macOS 27.2.1 and Dart 3.14.3), with
 [`benchmark/hive_comparison.dart`](benchmark/hive_comparison.dart) built AOT,
 against `hive_ce` 2.22.0. Both databases store the same documents
 (`{id, name, category, score, active, payload}` with a 200-byte payload).
-Every scenario ran three times on a fresh database, and the median
-repetition is reported.
+Every scenario ran at least three times on a fresh database, and the median
+repetition is reported. The machine was in normal use, so small differences
+mean nothing.
 
 ```bash
 dart compile exe benchmark/hive_comparison.dart -o hive_comparison
@@ -84,51 +85,48 @@ returns before the data is flushed. "ReaxDB memory" is a database opened with
 
 | Scenario | ReaxDB | ReaxDB memory | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write, one at a time | 20.4k/s | 20.5k/s | 25.4k/s |
-| Write that survives an app kill (`SyncMode.os`) | 58.8k/s | | |
-| Write with no flush | 150.5k/s (`SyncMode.none`) | | 92.2k/s (`put`) |
-| Durable batch of 500 | 211.4k/s | | 324.9k/s |
-| Read, warm | 51.6k/s | 1.31M/s (`getSync` 1.43M/s) | 0.89M/s |
-| Read, first after reopening | 51.4k/s | 0.78M/s | 0.87M/s |
-| Open | 10.6 ms | 164 ms | 256 ms |
-| Iterate every document once | 0.26M/s | 0.60M/s | 22.1M/s |
-| Query, 20,000 results | 70 ms (indexed) | 24 ms (no index), 37 ms (indexed) | 3.4 ms (`values.where`) |
+| Durable write, one at a time | 23.8k/s | 21.8k/s | 20.7k/s |
+| Write that survives an app kill (`SyncMode.os`) | 135.7k/s | | |
+| Write with no flush | 225.3k/s (`SyncMode.none`) | | 81.5k/s (`put`) |
+| Durable batch of 500 | 482.8k/s | | 312.3k/s |
+| Read, warm | 43.2k/s | 2.08M/s (`getSync` 2.15M/s) | 0.79M/s |
+| Read, first after reopening | 45.2k/s | 0.69M/s | 0.73M/s |
+| Open | 6.7 ms | 98 ms | 295 ms |
+| Iterate every document, first time | 0.51M/s | 0.61M/s | 15.0M/s |
+| Iterate every document again | | 31.3M/s (`scanPrefixSync`) | 29.5M/s |
+| Query, 20,000 results | 66 ms (indexed) | 3.9 ms (no index), 10 ms (indexed) | 4.0 ms (`values.where`) |
 | Size on disk | 31.5 MB | 31.5 MB | 32.0 MB |
 
 **10,000 documents**
 
 | Scenario | ReaxDB | ReaxDB memory | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write, one at a time | 22.4k/s | 23.4k/s | 23.3k/s |
-| Durable batch of 500 | 341k/s | | 391k/s |
-| Read, warm | 1.41M/s | 1.49M/s (`getSync` 2.24M/s) | 2.15M/s |
-| Read, first after reopening | 50.9k/s | 1.06M/s | 1.72M/s |
-| Open | 1.7 ms | 14 ms | 20 ms |
-| Iterate every document once | 0.95M/s | 0.83M/s | 35.7M/s |
-| Query, 2,000 results | 1.7 ms (indexed) | 1.0 ms (no index) | 0.24 ms |
+| Durable write, one at a time | 25.8k/s | 25.8k/s | 22.7k/s |
+| Durable batch of 500 | 582.6k/s | | 361.1k/s |
+| Read, warm | 1.08M/s | 4.11M/s (`getSync` 5.19M/s) | 1.61M/s |
+| Read, first after reopening | 38.5k/s | 0.86M/s | 1.66M/s |
+| Open | 1.8 ms | 6.6 ms | 22 ms |
+| Iterate every document, first time | 0.87M/s | 0.81M/s | 20.5M/s |
+| Iterate every document again | | 31.6M/s (`scanPrefixSync`) | 26.6M/s |
+| Query, 2,000 results | 2.0 ms (indexed) | 0.30 ms (no index) | 0.24 ms |
 
 What this shows:
 
-- **Durable writes cost about the same in both.** The fsync dominates; at
-  100,000 documents ReaxDB is about 20% slower.
-- **Writes that skip the flush are faster in ReaxDB**: 150.5k/s with
-  `SyncMode.none` against 92.2k/s for Hive's `put` at 100,000 documents.
-  `SyncMode.os`, which also survives an app kill, runs at 58.8k/s.
-- **Batches are within a factor of 1.6.**
-- **With `keepInMemory`, point reads are close to Hive's or faster**: about
-  1.5 times faster at 100,000 documents, the same with `getSync` at 10,000.
-  The first read of each value after opening decodes it, so it is slower
-  than Hive, which decodes everything while opening. Without `keepInMemory`,
-  ReaxDB reads from disk.
-- **Opening in memory mode is faster than Hive's open**: 164 ms against
-  256 ms at 100,000 documents. ReaxDB loads each table with one read and
-  decodes values on first use, while Hive decodes everything up front.
-  Without `keepInMemory`, ReaxDB opens in about 11 ms.
-- **Large queries improved, and are still faster in Hive.** The indexed query
-  with 20,000 results took 449 ms before 2.8.0, which reads the documents
-  together instead of one by one, and takes 70 ms now. Hive hands out the
-  objects it stores; ReaxDB returns copies, so changing a result never
-  changes the database, and its scans are streams.
+- **Durable writes cost about the same in both**, because the fsync takes most
+  of the time. ReaxDB is about 15% faster here.
+- **Batches are about 1.5 times faster in ReaxDB**, and writes that skip the
+  flush more than 2.5 times faster.
+- **With `keepInMemory`, reads are about 2.5 times faster than Hive's** once a
+  document has been read before. Without it, ReaxDB reads from disk.
+- **The first read of each document is where Hive is ahead.** ReaxDB decodes a
+  document when it is read for the first time; Hive decodes all of them while
+  opening. So Hive's first pass is much faster and its open takes about three
+  times as long. Opening and then going through all 100,000 documents takes
+  about 0.26 seconds in ReaxDB and 0.30 in Hive.
+- **After that, loops and queries take about the same time.** With 10,000
+  documents, Hive's `values.where` is about 0.06 ms faster than a query.
+- Hive hands out the objects it stores. ReaxDB gives you copies, made when you
+  change them, so changing a result never changes the database.
 - **On disk the two are the same size.**
 
 These are numbers for one machine and one document shape. Benchmark your
