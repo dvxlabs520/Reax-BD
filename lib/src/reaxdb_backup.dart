@@ -222,7 +222,11 @@ Future<int> _exportArchive(
           'createdAtMs': DateTime.now().millisecondsSinceEpoch,
           'indexes': <Map<String, dynamic>>[
             for (final IndexDefinition d in db._indexes.listIndexes())
-              <String, dynamic>{'collection': d.collection, 'fields': d.fields},
+              <String, dynamic>{
+                'collection': d.collection,
+                'fields': d.fields,
+                if (d.unique) 'unique': true,
+              },
           ],
         }),
       ),
@@ -543,9 +547,10 @@ Future<ReaxDB> _importArchive({
     for (final Object? entry
         in (meta['indexes'] as List<dynamic>? ?? const <dynamic>[])) {
       final Map<String, dynamic> definition = entry as Map<String, dynamic>;
-      await restored.createIndex(
+      await restored._recreateIndex(
         definition['collection'] as String,
         (definition['fields'] as List<dynamic>).cast<String>(),
+        unique: definition['unique'] == true,
       );
     }
     await restored.close();

@@ -65,6 +65,20 @@ final class QueryCondition {
   final dynamic value;
 }
 
+/// One alternative of [QueryBuilder.whereAny]: a document matches when it
+/// satisfies every one of [conditions] and at least one filter of every list
+/// in [anyOf].
+final class QueryFilter {
+  /// Creates a filter.
+  const QueryFilter(this.conditions, this.anyOf);
+
+  /// Conditions that must all be satisfied.
+  final List<QueryCondition> conditions;
+
+  /// Lists of alternatives.
+  final List<List<QueryFilter>> anyOf;
+}
+
 /// Fluent interface for building and executing collection queries.
 ///
 /// Non-indexed queries scan the entire collection via the [DocumentStore]
@@ -99,6 +113,7 @@ class QueryBuilder {
   /// Hands change events to an observer, for [watch].
   final void Function() Function(HubObserver observer)? _observe;
   final List<QueryCondition> _conditions = [];
+  final List<List<QueryFilter>> _anyOf = [];
   final List<_JoinSpec> _joins = [];
   int? _limitValue;
   int? _offsetValue;
@@ -153,6 +168,52 @@ class QueryBuilder {
   /// Adds a containment condition (substring for strings, element for lists).
   QueryBuilder whereContains(String field, dynamic value) =>
       where(field, QueryOperator.contains, value);
+
+  /// Adds alternatives: a document must match at least one of them, besides
+  /// the other conditions of this query.
+  ///
+  /// ```dart
+  /// // Active users from Lima, or older than 60 wherever they live.
+  /// db.query('users').whereEquals('active', true).whereAny([
+  ///   (q) => q.whereEquals('city', 'Lima'),
+  ///   (q) => q.whereGreaterThan('age', 60),
+  /// ]);
+  /// ```
+  ///
+  /// The conditions of one alternative must all hold, and an alternative can
+  /// have a [whereAny] of its own. Only conditions can be added in it: no
+  /// `orderBy`, `limit`, `search` and so on. With an empty list nothing
+  /// matches, as with [whereIn]; an alternative without conditions matches
+  /// everything.
+  ///
+  /// Indexes are used when one serves the other conditions, or when every
+  /// alternative has one that serves it.
+  QueryBuilder whereAny(List<void Function(QueryBuilder query)> alternatives) {
+    final List<QueryFilter> filters = <QueryFilter>[];
+    for (final void Function(QueryBuilder query) build in alternatives) {
+      final QueryBuilder query = QueryBuilder(
+        collection: collection,
+        store: _store,
+      );
+      build(query);
+      if (!query._hasOnlyConditions) {
+        throw const QueryException(
+          'An alternative of whereAny can only have conditions',
+        );
+      }
+      filters.add(QueryFilter(query._conditions, query._anyOf));
+    }
+    _anyOf.add(filters);
+    return this;
+  }
+
+  bool get _hasOnlyConditions =>
+      _joins.isEmpty &&
+      _limitValue == null &&
+      _offsetValue == null &&
+      _orderByField == null &&
+      _aggregationBuilder == null &&
+      _textSearchQuery == null;
 
   /// Sorts results by [field].
   ///
@@ -328,7 +389,7 @@ class QueryBuilder {
     if (runner != null) {
       return await runner(_spec(), QueryTerminal.count, null) as int;
     }
-    if (_conditions.isEmpty && _textSearchQuery == null) {
+    if (_conditions.isEmpty && _anyOf.isEmpty && _textSearchQuery == null) {
       int total = 0;
       await for (final String _ in _store.scanDocumentIds(collection)) {
         total++;
@@ -430,19 +491,7 @@ class QueryBuilder {
   /// This query's state as plain data, for a [QueryRunner].
   QuerySpec _spec() => QuerySpec._(
     collection: collection,
-    conditions: <QueryCondition>[
-      for (final QueryCondition condition in _conditions)
-        condition.value is List &&
-                (condition.operator == QueryOperator.inList ||
-                    condition.operator == QueryOperator.between)
-            // The caller may go on using its list.
-            ? QueryCondition(
-                field: condition.field,
-                operator: condition.operator,
-                value: List<dynamic>.of(condition.value as List<dynamic>),
-              )
-            : condition,
-    ],
+    filter: _fixed(QueryFilter(_conditions, _anyOf)),
     joins: List<_JoinSpec>.of(_joins),
     limit: _limitValue,
     offset: _offsetValue,
@@ -454,8 +503,33 @@ class QueryBuilder {
     textSearchField: _textSearchField,
   );
 
+  /// A copy of [filter] that the caller can no longer change, not even
+  /// through a list it passed to [whereIn].
+  static QueryFilter _fixed(QueryFilter filter) => QueryFilter(
+    <QueryCondition>[
+      for (final QueryCondition condition in filter.conditions)
+        condition.value is List &&
+                (condition.operator == QueryOperator.inList ||
+                    condition.operator == QueryOperator.between)
+            ? QueryCondition(
+                field: condition.field,
+                operator: condition.operator,
+                value: List<dynamic>.of(condition.value as List<dynamic>),
+              )
+            : condition,
+    ],
+    <List<QueryFilter>>[
+      for (final List<QueryFilter> alternatives in filter.anyOf)
+        <QueryFilter>[
+          for (final QueryFilter alternative in alternatives)
+            _fixed(alternative),
+        ],
+    ],
+  );
+
   void _load(QuerySpec spec) {
-    _conditions.addAll(spec._conditions);
+    _conditions.addAll(spec._filter.conditions);
+    _anyOf.addAll(spec._filter.anyOf);
     _joins.addAll(spec._joins);
     _limitValue = spec._limit;
     _offsetValue = spec._offset;
@@ -496,10 +570,11 @@ class QueryBuilder {
   }) async {
     final IndexManager? indexManager = _indexManager;
     final Stream<List<String>>? candidates =
-        indexManager != null && _conditions.isNotEmpty
+        indexManager != null && (_conditions.isNotEmpty || _anyOf.isNotEmpty)
         ? indexManager.candidateIdChunks(
             collection,
             _conditions,
+            anyOf: _anyOf,
             stopsEarly: stopsEarly,
           )
         : null;
@@ -566,9 +641,7 @@ class QueryBuilder {
   }
 
   bool _matches(Map<String, dynamic> doc) {
-    for (final QueryCondition condition in _conditions) {
-      if (!_matchesCondition(doc, condition)) return false;
-    }
+    if (!_matchesFilter(doc, _conditions, _anyOf)) return false;
     final String? query = _textSearchQuery;
     if (query != null && !_matchesSearch(doc, query.toLowerCase())) {
       return false;
@@ -576,7 +649,31 @@ class QueryBuilder {
     return true;
   }
 
-  bool _matchesCondition(Map<String, dynamic> doc, QueryCondition condition) {
+  static bool _matchesFilter(
+    Map<String, dynamic> doc,
+    List<QueryCondition> conditions,
+    List<List<QueryFilter>> anyOf,
+  ) {
+    for (final QueryCondition condition in conditions) {
+      if (!_matchesCondition(doc, condition)) return false;
+    }
+    for (final List<QueryFilter> alternatives in anyOf) {
+      bool matched = false;
+      for (final QueryFilter filter in alternatives) {
+        if (_matchesFilter(doc, filter.conditions, filter.anyOf)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
+    }
+    return true;
+  }
+
+  static bool _matchesCondition(
+    Map<String, dynamic> doc,
+    QueryCondition condition,
+  ) {
     final dynamic fieldValue = extractFieldValue(doc, condition.field);
     switch (condition.operator) {
       case QueryOperator.equals:
@@ -967,7 +1064,7 @@ typedef QueryRunner =
 final class QuerySpec {
   QuerySpec._({
     required this.collection,
-    required this._conditions,
+    required this._filter,
     required this._joins,
     required this._limit,
     required this._offset,
@@ -981,7 +1078,7 @@ final class QuerySpec {
 
   /// The collection the query targets.
   final String collection;
-  final List<QueryCondition> _conditions;
+  final QueryFilter _filter;
   final List<_JoinSpec> _joins;
   final int? _limit;
   final int? _offset;

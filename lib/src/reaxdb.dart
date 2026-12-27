@@ -494,6 +494,8 @@ final class ReaxDB {
             storage: storage,
             decodeDocument: (Uint8List key, Uint8List bytes) =>
                 _decodeDocumentWith(engine, bytes, key),
+            decodeLiveDocument: (Uint8List key, Uint8List bytes) =>
+                _decodeDocumentWith(engine, bytes, key, live: true),
             exclusive: pipeline.exclusive,
           ),
           encryption: engine,
@@ -949,15 +951,19 @@ final class ReaxDB {
   /// document keeps its postings until it is reclaimed through the write
   /// pipeline, which then removes them. Queries never return expired
   /// documents because they load every candidate through [get].
+  ///
+  /// With [live] an expired document is null instead.
   static Map<String, dynamic>? _decodeDocumentWith(
     EncryptionEngine encryption,
     Uint8List stored,
-    Uint8List keyBytes,
-  ) {
+    Uint8List keyBytes, {
+    bool live = false,
+  }) {
     try {
       final StoredRecord record = RecordEnvelope.decode(
         _decryptStored(encryption, stored, keyBytes),
       );
+      if (live && _hasPassed(record.expiresAt, DateTime.now())) return null;
       final Object? value = record.value;
       return value is Map<String, dynamic> ? value : null;
     } on ReaxDbException {
@@ -966,6 +972,9 @@ final class ReaxDB {
       return null;
     }
   }
+
+  static bool _hasPassed(DateTime? expiresAt, DateTime now) =>
+      expiresAt != null && !now.isBefore(expiresAt);
 
   // -- reads --------------------------------------------------------------
 
@@ -1335,6 +1344,8 @@ final class ReaxDB {
 
       // 1. Build the batch: value ops plus secondary index maintenance.
       final MemoryStore? memory = _memory;
+      final Map<String, Map<String, Map<String, dynamic>?>> unique =
+          <String, Map<String, Map<String, dynamic>?>>{};
       for (final _Mutation mutation in mutations) {
         final Uint8List keyBytes = encodeKey(mutation.key);
         final _DocumentAddress? address = _DocumentAddress.parse(mutation.key);
@@ -1377,6 +1388,13 @@ final class ReaxDB {
               newDoc: mutation.storedDocument,
             ),
           );
+          if (_indexes.hasUniqueIndex(address.collection)) {
+            (unique[address.collection] ??=
+                    <String, Map<String, dynamic>?>{})[address.id] =
+                _hasPassed(mutation.expiresAt, now)
+                ? null
+                : mutation.storedDocument;
+          }
         }
         ops.add(
           mutation.isDelete
@@ -1386,6 +1404,7 @@ final class ReaxDB {
         applied.add(mutation);
       }
       if (applied.isEmpty) return 0;
+      await _checkUnique(unique);
 
       // 2. Durability point.
       await _guardIo(_path, () => _storage.writeBatch(ops));
@@ -1526,9 +1545,10 @@ final class ReaxDB {
   /// stays at about one batch whatever its size. Each batch is written
   /// atomically with the database's sync mode.
   ///
-  /// An entry whose key is invalid, or whose value cannot be stored, does
-  /// not stop the import: its batch is retried one entry at a time, and the
-  /// entry is reported in [ImportReport.failures]. Any other error (a full
+  /// An entry whose key is invalid, whose value cannot be stored or that a
+  /// unique index refuses does not stop the import: its batch is retried one
+  /// entry at a time, and the entry is reported in [ImportReport.failures].
+  /// Any other error (a full
   /// disk, a closed database) stops the import and is thrown; the batches
   /// written before it stay written.
   ///
@@ -1586,7 +1606,9 @@ final class ReaxDB {
         });
         imported += pending.length;
       } on ReaxDbException catch (error) {
-        if (error is! InvalidKeyException && error is! SerializationException) {
+        if (error is! InvalidKeyException &&
+            error is! SerializationException &&
+            error is! UniqueConstraintException) {
           rethrow;
         }
         // Find the entries that cannot be stored; write the others.
@@ -1597,6 +1619,8 @@ final class ReaxDB {
           } on InvalidKeyException catch (entryError) {
             fail(e.key, entryError);
           } on SerializationException catch (entryError) {
+            fail(e.key, entryError);
+          } on UniqueConstraintException catch (entryError) {
             fail(e.key, entryError);
           }
         }
@@ -1724,12 +1748,25 @@ final class ReaxDB {
     );
   }
 
+  /// Refuses a batch that breaks a unique index, before any of it is written.
+  /// [changes] are its documents, by collection and id.
+  Future<void> _checkUnique(
+    Map<String, Map<String, Map<String, dynamic>?>> changes,
+  ) async {
+    for (final MapEntry<String, Map<String, Map<String, dynamic>?>> entry
+        in changes.entries) {
+      await _guardIo(_path, () => _indexes.checkUnique(entry.key, entry.value));
+    }
+  }
+
   /// Index operations for a transaction's write set, built inside the
   /// pipeline from the committed values that preceded it.
   Future<List<WriteOp>> _transactionIndexOps(
     List<AppliedOperation> applied,
   ) async {
     final List<WriteOp> ops = <WriteOp>[];
+    final Map<String, Map<String, Map<String, dynamic>?>> unique =
+        <String, Map<String, Map<String, dynamic>?>>{};
     for (final AppliedOperation op in applied) {
       final _DocumentAddress? address = _DocumentAddress.parse(op.key);
       if (address == null || _indexes.listIndexes(address.collection).isEmpty) {
@@ -1749,7 +1786,14 @@ final class ReaxDB {
               : _decodeStoredDocument(newBytes, keyBytes),
         ),
       );
+      if (_indexes.hasUniqueIndex(address.collection)) {
+        (unique[address.collection] ??=
+            <String, Map<String, dynamic>?>{})[address.id] = newBytes == null
+            ? null
+            : _decodeDocumentWith(_encryption, newBytes, keyBytes, live: true);
+      }
     }
+    await _checkUnique(unique);
     return ops;
   }
 
@@ -1879,10 +1923,43 @@ final class ReaxDB {
   /// it from existing documents. A single-element list creates a plain
   /// index; two or more fields create a compound index in that significance
   /// order.
-  Future<void> createIndex(String collection, List<String> fields) {
+  ///
+  /// With [unique], two documents cannot have the same values in [fields]: a
+  /// write that would do it throws [UniqueConstraintException] and stores
+  /// nothing, and so does creating the index when two documents already have
+  /// them. Values are equal as in a query (`5` and `5.0` are), a document
+  /// where one of [fields] is null or missing is never refused, and one that
+  /// has expired no longer counts.
+  ///
+  /// ```dart
+  /// await db.createIndex('users', ['email'], unique: true);
+  /// ```
+  Future<void> createIndex(
+    String collection,
+    List<String> fields, {
+    bool unique = false,
+  }) {
     _ensureOpen();
-    return _track(() => _indexes.createCompoundIndex(collection, fields));
+    return _track(
+      () => _indexes.createCompoundIndex(collection, fields, unique: unique),
+    );
   }
+
+  /// [createIndex] for an index that a backup says was there. Values that
+  /// repeat, which a version without unique indexes can have written, do not
+  /// stop a restore.
+  Future<void> _recreateIndex(
+    String collection,
+    List<String> fields, {
+    required bool unique,
+  }) => _track(
+    () => _indexes.createCompoundIndex(
+      collection,
+      fields,
+      unique: unique,
+      verify: false,
+    ),
+  );
 
   /// Drops the index over [fields] of [collection].
   Future<void> dropIndex(String collection, List<String> fields) {

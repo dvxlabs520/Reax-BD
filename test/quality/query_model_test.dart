@@ -20,6 +20,9 @@ import '../support/io.dart';
 typedef _Json = Map<String, dynamic>;
 typedef _Condition = (String field, QueryOperator operator, Object? value);
 
+/// Conditions that must all hold, and lists of filters of which one must.
+typedef _Filter = ({List<_Condition> all, List<List<Object>> anyOf});
+
 int _env(String name, int fallback) =>
     int.tryParse(Platform.environment[name] ?? '') ?? fallback;
 
@@ -133,6 +136,33 @@ bool _matches(_Json document, _Condition condition) {
   }
 }
 
+bool _satisfies(_Json document, _Filter filter) =>
+    filter.all.every((_Condition c) => _matches(document, c)) &&
+    filter.anyOf.every(
+      (List<Object> alternatives) => alternatives.any(
+        (Object one) => _satisfies(document, one as _Filter),
+      ),
+    );
+
+void _apply(QueryBuilder builder, _Filter filter) {
+  for (final _Condition c in filter.all) {
+    builder.where(c.$1, c.$2, c.$3);
+  }
+  for (final List<Object> alternatives in filter.anyOf) {
+    builder.whereAny(<void Function(QueryBuilder)>[
+      for (final Object one in alternatives)
+        (QueryBuilder q) => _apply(q, one as _Filter),
+    ]);
+  }
+}
+
+String _describe(_Filter filter) => <String>[
+  for (final _Condition c in filter.all)
+    '${c.$1} ${c.$2.name} ${jsonEncode(c.$3)}',
+  for (final List<Object> alternatives in filter.anyOf)
+    'any of ${<String>[for (final Object f in alternatives) _describe(f as _Filter)]}',
+].join(' and ');
+
 _Json _copy(Object? value) => jsonDecode(jsonEncode(value)) as _Json;
 
 // ---------------------------------------------------------------------------
@@ -238,6 +268,24 @@ class _Run {
       },
     );
   }
+
+  _Filter _filter(int most, int depth) => (
+    all: <_Condition>[
+      for (int i = _random.nextInt(most + 1); i > 0; i--) _condition(),
+    ],
+    anyOf: <List<Object>>[
+      if (depth > 0 && _random.nextInt(5) < 2)
+        for (int i = 1 + _random.nextInt(2); i > 0; i--)
+          <Object>[
+            for (
+              int j = _random.nextInt(8) == 0 ? 0 : 1 + _random.nextInt(3);
+              j > 0;
+              j--
+            )
+              _filter(2, depth - 1),
+          ],
+    ],
+  );
 
   Future<ReaxDB> _open() => ReaxDB.open(
     path: '${_root.path}/db',
@@ -351,32 +399,28 @@ class _Run {
   }
 
   Future<void> _query(int step) async {
-    final List<_Condition> conditions = <_Condition>[
-      for (int i = _random.nextInt(4); i > 0; i--) _condition(),
-    ];
+    final _Filter filter = _filter(3, 2);
+    final bool unconditional = filter.all.isEmpty && filter.anyOf.isEmpty;
     QueryBuilder query() {
       final QueryBuilder builder = _db.query('c');
-      for (final _Condition c in conditions) {
-        builder.where(c.$1, c.$2, c.$3);
-      }
+      _apply(builder, filter);
       return builder;
     }
 
     final String about =
-        'step $step, indexes $_indexes, conditions '
-        '${<String>[for (final _Condition c in conditions) '${c.$1} ${c.$2.name} ${jsonEncode(c.$3)}']}';
+        'step $step, indexes $_indexes, conditions ${_describe(filter)}';
     List<String> texts(Iterable<_Json> documents) =>
         documents.map(jsonEncode).toList()..sort();
 
     final List<_Json> matching = <_Json>[
       for (final _Json d in _model.values)
-        if (conditions.every((_Condition c) => _matches(d, c))) d,
+        if (_satisfies(d, filter)) d,
     ];
     final List<String> all = texts(matching);
     expect(texts(await query().find()), all, reason: about);
     // Without conditions `count` counts the entries of the collection, and
     // some of them are not documents.
-    if (conditions.isNotEmpty) {
+    if (!unconditional) {
       expect(await query().count(), all.length, reason: 'count, $about');
     }
 

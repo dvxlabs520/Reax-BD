@@ -157,9 +157,10 @@ final class ReaxCollection<T> {
   /// Returns a raw query builder over this collection.
   QueryBuilder query() => _db.query(name);
 
-  /// Creates a secondary index over [fields] of this collection.
-  Future<void> createIndex(List<String> fields) =>
-      _db.createIndex(name, fields);
+  /// Creates a secondary index over [fields] of this collection. See
+  /// [ReaxDB.createIndex].
+  Future<void> createIndex(List<String> fields, {bool unique = false}) =>
+      _db.createIndex(name, fields, unique: unique);
 
   /// Counts the documents of this collection.
   Future<int> count() => _db.query(name).count();

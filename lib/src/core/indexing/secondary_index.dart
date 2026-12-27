@@ -77,8 +77,11 @@ final class IndexDefinition {
   ///
   /// Throws [QueryException] when names contain reserved characters or the
   /// field list is empty.
-  IndexDefinition({required this.collection, required List<String> fields})
-    : fields = List.unmodifiable(fields) {
+  IndexDefinition({
+    required this.collection,
+    required List<String> fields,
+    this.unique = false,
+  }) : fields = List.unmodifiable(fields) {
     if (fields.isEmpty) {
       throw const QueryException('An index needs at least one field');
     }
@@ -94,6 +97,10 @@ final class IndexDefinition {
   /// Indexed fields, in significance order. Dotted paths address nested
   /// fields (for example `address.city`).
   final List<String> fields;
+
+  /// Whether two documents may not have the same values in [fields]. A
+  /// document where one of them is null or missing is never refused.
+  final bool unique;
 
   /// Canonical single-string form of [fields].
   String get fieldSpec => fields.join(fieldSpecSeparator);
@@ -122,7 +129,7 @@ final class IndexDefinition {
   int get hashCode => Object.hash(collection, fieldSpec);
 
   @override
-  String toString() => 'IndexDefinition($name)';
+  String toString() => 'IndexDefinition($name${unique ? ', unique' : ''})';
 }
 
 /// Throws [QueryException] unless [collection] can name a collection.

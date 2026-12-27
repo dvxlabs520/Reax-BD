@@ -547,10 +547,14 @@ final class _BackgroundReaxDB extends ReaxDB {
   }
 
   @override
-  Future<void> createIndex(String collection, List<String> fields) async {
+  Future<void> createIndex(
+    String collection,
+    List<String> fields, {
+    bool unique = false,
+  }) async {
     _ensureOpen();
     _indexDefinitions =
-        await _client.call(_opCreateIndex, collection, fields)
+        await _client.call(_opCreateIndex, collection, fields, unique)
             as List<IndexDefinition>;
   }
 
@@ -1579,7 +1583,11 @@ Future<Object?> _opQuery(_EngineHost host, List<Object?> m) {
 
 Future<Object?> _opCreateIndex(_EngineHost host, List<Object?> m) async {
   final ReaxDB db = host.db;
-  await db.createIndex(m[2]! as String, m[3]! as List<String>);
+  await db.createIndex(
+    m[2]! as String,
+    m[3]! as List<String>,
+    unique: m[4]! as bool,
+  );
   return db.listIndexes();
 }
 
