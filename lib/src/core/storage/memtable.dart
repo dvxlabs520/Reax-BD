@@ -5,6 +5,7 @@ import 'dart:collection';
 import 'dart:typed_data';
 
 import '../util/byte_key.dart';
+import 'storage_engine.dart' show KeyRange;
 
 /// A value slot in the memtable.
 ///
@@ -41,6 +42,7 @@ final class MemTable {
 
   final SplayTreeMap<ByteKey, MemTableValue> _entries = SplayTreeMap();
   final Set<MemTableCursor> _cursors = Set.identity();
+  final Set<MemTableRanges> _ranges = Set.identity();
   int _sizeBytes = 0;
 
   /// Stores [key] = [value], replacing any previous slot.
@@ -59,13 +61,13 @@ final class MemTable {
     final ByteKey wrapped = ByteKey(key);
     final MemTableValue? old = _entries[wrapped];
     if (old == null) return;
-    if (_cursors.isNotEmpty) _detachCursors();
+    _detachReaders();
     _entries.remove(wrapped);
     _sizeBytes -= _slotSize(wrapped, old);
   }
 
   void _set(ByteKey key, MemTableValue slot) {
-    if (_cursors.isNotEmpty) _detachCursors();
+    _detachReaders();
     final old = _entries[key];
     if (old != null) {
       _sizeBytes -= _slotSize(key, old);
@@ -121,7 +123,26 @@ final class MemTable {
     return c;
   }
 
-  void _detachCursors() {
+  /// Opens a snapshot of every one of [ranges], to be read one by one.
+  ///
+  /// The same as a cursor for each, without the cost of those that are never
+  /// read. Close it when done.
+  MemTableRanges openRanges(List<KeyRange> ranges) {
+    final r = MemTableRanges._(this, ranges);
+    _ranges.add(r);
+    return r;
+  }
+
+  /// Gives every open cursor its own copy before a change.
+  void _detachReaders() {
+    if (_ranges.isNotEmpty) {
+      final open = List.of(_ranges);
+      _ranges.clear();
+      for (final r in open) {
+        r._detach();
+      }
+    }
+    if (_cursors.isEmpty) return;
     final open = List.of(_cursors);
     _cursors.clear();
     for (final c in open) {
@@ -166,6 +187,51 @@ final class MemTable {
 
   /// Whether the table holds no slots at all.
   bool get isEmpty => _entries.isEmpty;
+}
+
+/// Snapshot of several ranges returned by [MemTable.openRanges].
+final class MemTableRanges {
+  MemTableRanges._(this._table, this._ranges);
+
+  MemTable? _table;
+  final List<KeyRange> _ranges;
+
+  /// How many of [_ranges] have been taken.
+  int _taken = 0;
+
+  /// The cursors of the ranges not taken yet, once the table has changed.
+  List<MemTableCursor>? _copies;
+
+  /// The cursor of the next range. The caller closes it.
+  MemTableCursor takeNext() {
+    final int i = _taken++;
+    final List<MemTableCursor>? copies = _copies;
+    if (copies != null) return copies[i];
+    final MemTable? table = _table;
+    if (table == null) throw StateError('The ranges are closed');
+    return table.openCursor(ByteKey(_ranges[i].start), ByteKey(_ranges[i].end));
+  }
+
+  void _detach() {
+    final MemTable table = _table!;
+    _table = null;
+    _copies = <MemTableCursor>[
+      for (int i = 0; i < _ranges.length; i++)
+        MemTableCursor._(
+          i < _taken ? null : table,
+          ByteKey(_ranges[i].start),
+          ByteKey(_ranges[i].end),
+          false,
+        ).._detach(),
+    ];
+  }
+
+  /// Releases the ranges that were not taken.
+  void close() {
+    _table?._ranges.remove(this);
+    _table = null;
+    _copies = null;
+  }
 }
 
 /// Snapshot iterator returned by [MemTable.openCursor].

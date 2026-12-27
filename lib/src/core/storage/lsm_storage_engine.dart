@@ -513,24 +513,18 @@ final class LsmStorageEngine implements DatabaseEngine {
     // the same moment. Acquired inside the generator: a stream nobody listens
     // to holds nothing.
     final TableSnapshot tables = _lsm.snapshot();
-    final List<MemTable> memtables = <MemTable>[
+    final List<MemTableRanges> memtables = <MemTableRanges>[
       // Empty is all it will ever be for this snapshot.
-      if (!_memtable.isEmpty) _memtable,
-      for (int i = _sealed.length - 1; i >= 0; i--) _sealed[i].table,
-    ];
-    final List<List<MemTableCursor>> cursors = <List<MemTableCursor>>[
-      for (final KeyRange range in ranges)
-        <MemTableCursor>[
-          for (final MemTable table in memtables)
-            table.openCursor(ByteKey(range.start), ByteKey(range.end)),
-        ],
+      if (!_memtable.isEmpty) _memtable.openRanges(ranges),
+      for (int i = _sealed.length - 1; i >= 0; i--)
+        _sealed[i].table.openRanges(ranges),
     ];
     try {
       for (int i = 0; i < ranges.length; i++) {
         yield* _liveChunks(
           LsmTree.mergeChunks(<Stream<List<SSTableEntry>>>[
-            for (final MemTableCursor cursor in cursors[i])
-              _memtableChunks(cursor, limitHint),
+            for (final MemTableRanges memtable in memtables)
+              _memtableChunks(memtable.takeNext(), limitHint),
             _lsm.scan(
               startKey: ranges[i].start,
               endKey: ranges[i].end,
@@ -542,10 +536,8 @@ final class LsmStorageEngine implements DatabaseEngine {
         );
       }
     } finally {
-      for (final List<MemTableCursor> range in cursors) {
-        for (final MemTableCursor cursor in range) {
-          cursor.close();
-        }
+      for (final MemTableRanges memtable in memtables) {
+        memtable.close();
       }
       _lsm.release(tables);
     }

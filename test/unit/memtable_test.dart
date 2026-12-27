@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:reaxdb_dart/src/core/storage/memtable.dart';
+import 'package:reaxdb_dart/src/core/storage/storage_engine.dart';
 import 'package:reaxdb_dart/src/core/util/byte_key.dart';
 import 'package:test/test.dart';
 
@@ -81,5 +83,55 @@ void main() {
           .toList();
       expect(slice, ['b', 'c']);
     });
+  });
+
+  test('a snapshot of ranges shows the moment it was opened', () {
+    final Random random = Random(9);
+    KeyRange range(int from, int to) => (
+      start: ByteKey.fromString('k${from.toString().padLeft(2, '0')}').bytes,
+      end: ByteKey.fromString('k${to.toString().padLeft(2, '0')}').bytes,
+    );
+    for (int round = 0; round < 300; round++) {
+      final MemTable table = MemTable(maxSizeBytes: 1 << 20);
+      final Map<int, int> model = <int, int>{};
+      void write(int key, int value) {
+        table.put(range(key, 0).start, Uint8List.fromList(<int>[value]));
+        model[key] = value;
+      }
+
+      for (int i = 0; i < 20; i++) {
+        write(random.nextInt(50), i);
+      }
+      final List<(int, int)> bounds = <(int, int)>[
+        for (int i = random.nextInt(5); i >= 0; i--)
+          (random.nextInt(50), random.nextInt(50)),
+      ];
+      final MemTableRanges ranges = table.openRanges(<KeyRange>[
+        for (final (int from, int to) in bounds) range(from, to),
+      ]);
+      final Map<int, int> before = Map<int, int>.of(model);
+      for (final (int from, int to) in bounds) {
+        if (random.nextInt(8) == 0) break;
+        if (random.nextInt(4) == 0) write(random.nextInt(50), 100);
+        final MemTableCursor cursor = ranges.takeNext();
+        final List<String> found = <String>[];
+        while (true) {
+          if (random.nextInt(8) == 0) write(random.nextInt(50), 101);
+          final MapEntry<ByteKey, MemTableValue>? entry = cursor.next();
+          if (entry == null) break;
+          found.add('${entry.key.asString}=${entry.value.value!.single}');
+        }
+        cursor.close();
+        final List<int> keys = before.keys.toList()..sort();
+        expect(found, <String>[
+          for (final int key in keys)
+            if (key >= from && key < to)
+              'k${key.toString().padLeft(2, '0')}=${before[key]}',
+        ]);
+      }
+      ranges.close();
+      write(1, 1);
+      expect(ranges.takeNext, throwsStateError);
+    }
   });
 }

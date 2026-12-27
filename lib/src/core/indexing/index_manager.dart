@@ -470,9 +470,8 @@ final class IndexManager {
   /// serves each of the alternatives.
   ///
   /// [expected] is how many matches a query that then stops needs. The first
-  /// chunks are made for that many, and a chunk also ends where the ids of one
-  /// `whereIn` value or one alternative do, so that the query does not load
-  /// many documents for a few matches.
+  /// chunk has that many ids and the next ones more and more, so that the
+  /// query does not load many documents for a few matches.
   Stream<List<String>>? candidateIdChunks(
     String collection,
     List<QueryCondition> conditions, {
@@ -732,10 +731,6 @@ final class IndexManager {
       final IndexDefinition definition = definitions[range];
       if (range != before) {
         headLength = IndexKeyCodec.entryHead(definition).length;
-        if (expected != null && chunk.isNotEmpty) {
-          yield chunk;
-          chunk = <String>[];
-        }
       }
       for (final KeyValue pair in postings) {
         final String id = IndexKeyCodec.docIdFromEntryKey(
