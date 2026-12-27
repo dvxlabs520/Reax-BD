@@ -5,7 +5,7 @@ import 'dart:async';
 
 import 'core/encryption/encryption_config.dart';
 import 'core/errors/exceptions.dart';
-import 'core/wal/write_ahead_log.dart' show SyncMode;
+import 'core/storage/sync_mode.dart';
 import 'domain/entities/database_entity.dart';
 import 'reaxdb.dart';
 

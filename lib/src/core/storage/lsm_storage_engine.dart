@@ -30,6 +30,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import '../errors/exceptions.dart';
+import '../../platform/database_host.dart' show DatabaseEngine;
 import '../util/byte_key.dart';
 import '../wal/write_ahead_log.dart';
 import 'lsm_tree.dart';
@@ -38,7 +39,7 @@ import 'sstable.dart';
 import 'storage_engine.dart';
 
 /// Durable ordered key/value engine backed by a WAL and a leveled LSM tree.
-final class LsmStorageEngine implements StorageEngine {
+final class LsmStorageEngine implements DatabaseEngine {
   LsmStorageEngine._(
     this._directory,
     this._wal,
@@ -534,6 +535,7 @@ final class LsmStorageEngine implements StorageEngine {
   /// Meant for loading a whole database into memory before it accepts
   /// writes: the memtables are captured together with the tables, but a
   /// write made while this runs may or may not be seen.
+  @override
   Future<void> forEachOldestFirst(
     void Function(Uint8List key, Uint8List? value) visit,
   ) async {
@@ -556,6 +558,7 @@ final class LsmStorageEngine implements StorageEngine {
   /// The engine's configured sync mode already applies to every batch; this
   /// exists so a caller can make one individual write stronger (for example
   /// a database opened with [SyncMode.os] that needs a single fsynced write).
+  @override
   Future<void> syncTo(SyncMode mode) {
     _ensureOpen();
     return _wal.syncTo(mode);

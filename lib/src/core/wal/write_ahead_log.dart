@@ -21,8 +21,11 @@ import 'package:path/path.dart' as p;
 import '../errors/exceptions.dart';
 import '../platform/native_io.dart';
 import '../storage/io_faults.dart';
+import '../storage/sync_mode.dart';
 import '../util/record_codec.dart';
 import '../util/varint.dart';
+
+export '../storage/sync_mode.dart' show SyncMode;
 
 /// Kind of a [WalEntry].
 enum WalEntryType {
@@ -234,21 +237,6 @@ final class WalEntry {
       );
     }
   }
-}
-
-/// How durable an acknowledged append is.
-enum SyncMode {
-  /// Records are buffered in memory and written opportunistically. Fastest;
-  /// a crash may lose recently acknowledged writes.
-  none,
-
-  /// Records are handed to the operating system (`write`) before the append
-  /// returns. Survives process death, not power loss.
-  os,
-
-  /// Records are fsynced (`RandomAccessFile.flush`) before the append
-  /// returns. Survives power loss.
-  full,
 }
 
 /// Outcome of scanning one WAL segment.
