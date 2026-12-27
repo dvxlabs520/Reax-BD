@@ -119,6 +119,41 @@ void main() {
       }
     });
 
+    test('zeros are escaped, in values and in document ids', () {
+      final IndexDefinition definition = IndexDefinition(
+        collection: 'c',
+        fields: const ['f'],
+      );
+      for (final (String text, List<int> escaped) in <(String, List<int>)>[
+        ('', <int>[]),
+        ('ab', <int>[0x61, 0x62]),
+        ('\u0000', <int>[0x00, 0xFF]),
+        ('a\u0000b', <int>[0x61, 0x00, 0xFF, 0x62]),
+        ('\u0000\u0000é', <int>[0x00, 0xFF, 0x00, 0xFF, 0xC3, 0xA9]),
+        ('\uFEFFa', <int>[0xEF, 0xBB, 0xBF, 0x61]),
+      ]) {
+        final Uint8List value = IndexValueCodec.encodeValue(text);
+        expect(value, <int>[0x30, ...escaped, 0x00]);
+        expect(IndexValueCodec.skipValue(value, 0), value.length);
+        final BytesBuilder id = BytesBuilder();
+        IndexValueCodec.writeDocId(id, text);
+        expect(id.toBytes(), <int>[0x01, ...escaped, 0x00]);
+        final Uint8List key = Uint8List.fromList(<int>[
+          ...IndexKeyCodec.entryHead(definition),
+          ...value,
+          ...id.toBytes(),
+        ]);
+        expect(IndexKeyCodec.docIdFromEntryKey(definition, key), text);
+        expect(
+          () => IndexKeyCodec.docIdFromEntryKey(
+            definition,
+            Uint8List.sublistView(key, 0, key.length - 1),
+          ),
+          throwsA(isA<CorruptionException>()),
+        );
+      }
+    });
+
     test('prefixUpperBound produces the smallest greater key', () {
       expect(
         IndexKeyCodec.prefixUpperBound(Uint8List.fromList([1, 2, 3])),

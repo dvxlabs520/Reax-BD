@@ -341,7 +341,7 @@ final class IndexManager {
       // Changed by this same batch: what it becomes was checked above.
       if (changes.containsKey(id)) continue;
       final Uint8List key =
-          (BytesBuilder(copy: false)
+          (BytesBuilder()
                 ..add(documentPrefix)
                 ..add(utf8.encode(id)))
               .takeBytes();
@@ -370,7 +370,7 @@ final class IndexManager {
 
   /// Head of the postings of [definition] whose first values are [values].
   static Uint8List _encoded(IndexDefinition definition, List<dynamic> values) {
-    final BytesBuilder out = BytesBuilder(copy: false)
+    final BytesBuilder out = BytesBuilder()
       ..add(IndexKeyCodec.entryHead(definition));
     for (final dynamic value in values) {
       IndexValueCodec.writeValue(out, value);
