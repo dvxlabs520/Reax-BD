@@ -24,7 +24,7 @@ const Map<String, String> acceptedAnswers = <String, String>{};
 /// Work that may take longer than before.
 const Map<String, String> acceptedTimes = <String, String>{
   'findOne, whereIn 200 values':
-      'since 2.7.1 all the values show one moment, 0.1 ms per query',
+      'since 2.7.1 all the values show one moment, up to 0.25 ms per query',
 };
 
 /// Slower than this many times the published version is a failure...
