@@ -3,9 +3,9 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
-import 'package:pointycastle/export.dart';
 
 import '../errors/exceptions.dart';
+import 'aes_gcm.dart';
 import 'encryption_config.dart';
 import 'encryption_type.dart';
 import 'key_derivation.dart';
@@ -91,8 +91,8 @@ final class EncryptionEngine {
   static const int keyCheckLength = 2 + 32;
 
   static const int _headerLength = 2;
-  static const int _ivLength = 12;
-  static const int _tagLength = 16;
+  static const int _ivLength = AesGcm.nonceLength;
+  static const int _tagLength = AesGcm.tagLength;
   static const int _expandedXorKeyLength = 512;
 
   static final Uint8List _emptyAad = Uint8List(0);
@@ -105,16 +105,11 @@ final class EncryptionEngine {
 
   final EncryptionType _type;
   final Uint8List? _expandedXorKey;
-  final KeyParameter? _aesKeyParameter;
-  final GCMBlockCipher? _gcm;
+  final Uint8List? _aesKey;
+  final AesGcm? _gcm;
   final Random _random = Random.secure();
 
-  EncryptionEngine._(
-    this._type,
-    this._expandedXorKey,
-    this._aesKeyParameter,
-    this._gcm,
-  );
+  EncryptionEngine._(this._type, this._expandedXorKey, this._aesKey, this._gcm);
 
   /// Creates an engine for [config].
   ///
@@ -199,9 +194,9 @@ final class EncryptionEngine {
         '(got ${key.length} bytes)',
       );
     }
-    final GCMBlockCipher gcm;
+    final AesGcm gcm;
     try {
-      gcm = GCMBlockCipher(AESEngine());
+      gcm = AesGcm(key);
     } catch (e) {
       // Never downgrade to a weaker cipher: fail loudly instead.
       throw EncryptionException(
@@ -212,7 +207,7 @@ final class EncryptionEngine {
     return EncryptionEngine._(
       EncryptionType.aes256,
       null,
-      KeyParameter(Uint8List.fromList(key)),
+      Uint8List.fromList(key),
       gcm,
     );
   }
@@ -382,7 +377,7 @@ final class EncryptionEngine {
   Uint8List? get _keyCheckKey => switch (_type) {
     EncryptionType.none => null,
     EncryptionType.obfuscation => _expandedXorKey,
-    EncryptionType.aes256 => _aesKeyParameter!.key,
+    EncryptionType.aes256 => _aesKey!,
   };
 
   int get _algorithmId => _type == EncryptionType.aes256
@@ -429,40 +424,25 @@ final class EncryptionEngine {
   }
 
   Uint8List _encryptAes256(Uint8List data, Uint8List? associatedData) {
-    final GCMBlockCipher gcm = _gcm!;
-    final Uint8List result = Uint8List(
-      _headerLength + _ivLength + data.length + _tagLength,
-    );
+    const int ctOffset = _headerLength + _ivLength;
+    final Uint8List result = Uint8List(ctOffset + data.length + _tagLength);
     result[0] = envelopeVersion2;
     result[1] = algorithmIdAes256Gcm;
-    for (int i = 0; i < _ivLength; i++) {
-      result[_headerLength + i] = _random.nextInt(256);
+    for (int i = _headerLength; i < ctOffset; i += 4) {
+      final int bits = _random.nextInt(0x100000000);
+      result[i] = bits >> 24;
+      result[i + 1] = (bits >> 16) & 0xFF;
+      result[i + 2] = (bits >> 8) & 0xFF;
+      result[i + 3] = bits & 0xFF;
     }
-    final Uint8List iv = Uint8List.sublistView(
-      result,
-      _headerLength,
-      _headerLength + _ivLength,
+    _gcm!.seal(
+      nonce: Uint8List.sublistView(result, _headerLength, ctOffset),
+      associatedData: _aadFor(associatedData),
+      plaintext: data,
+      out: result,
+      at: ctOffset,
     );
-    gcm.init(
-      true,
-      AEADParameters(
-        _aesKeyParameter!,
-        _tagLength * 8,
-        iv,
-        _aadFor(associatedData),
-      ),
-    );
-    const int ctOffset = _headerLength + _ivLength;
-    int written = gcm.processBytes(data, 0, data.length, result, ctOffset);
-    try {
-      written += gcm.doFinal(result, ctOffset + written);
-    } catch (e) {
-      throw EncryptionException('AES-256-GCM encryption failed', cause: e);
-    }
-    if (ctOffset + written == result.length) {
-      return result;
-    }
-    return Uint8List.sublistView(result, 0, ctOffset + written);
+    return result;
   }
 
   Uint8List _decryptAes256(Uint8List data, Uint8List aad) {
@@ -472,26 +452,19 @@ final class EncryptionEngine {
         'Encrypted value too short for AES-256-GCM (${data.length} bytes)',
       );
     }
-    final GCMBlockCipher gcm = _gcm!;
     // sublistView respects offsetInBytes, unlike Uint8List.view(data.buffer).
-    final Uint8List iv = Uint8List.sublistView(data, _headerLength, ctOffset);
-    final Uint8List ciphertext = Uint8List.sublistView(data, ctOffset);
-    gcm.init(false, AEADParameters(_aesKeyParameter!, _tagLength * 8, iv, aad));
-    final Uint8List out = Uint8List(gcm.getOutputSize(ciphertext.length));
-    int written = gcm.processBytes(ciphertext, 0, ciphertext.length, out, 0);
-    try {
-      written += gcm.doFinal(out, written);
-    } catch (e) {
-      throw EncryptionException(
+    final Uint8List? plaintext = _gcm!.open(
+      nonce: Uint8List.sublistView(data, _headerLength, ctOffset),
+      associatedData: aad,
+      sealed: Uint8List.sublistView(data, ctOffset),
+    );
+    if (plaintext == null) {
+      throw const EncryptionException(
         'AES-256-GCM authentication failed: the data was tampered with, the '
         'key is wrong, or the value belongs to a different key',
-        cause: e,
       );
     }
-    if (written == out.length) {
-      return out;
-    }
-    return Uint8List.sublistView(out, 0, written);
+    return plaintext;
   }
 
   // --- XOR obfuscation (NOT encryption) --------------------------------
