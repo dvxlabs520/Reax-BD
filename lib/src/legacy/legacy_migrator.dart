@@ -534,6 +534,21 @@ abstract final class LegacyMigration {
     await _deleteIfPresent(p.join(target, completionMarkerName));
   }
 
+  /// Whether [recoverInterrupted] would move a complete migrated database to
+  /// [path], where there is nothing.
+  static Future<bool> isInterruptedAfterCompletion(String path) async {
+    final String staging = stagingPathFor(path);
+    if (!await File(p.join(staging, completionMarkerName)).exists()) {
+      return false;
+    }
+    final String target = _absolute(path);
+    return switch (await FileSystemEntity.type(target)) {
+      FileSystemEntityType.notFound => true,
+      FileSystemEntityType.directory => await _isEmptyDirectory(target),
+      _ => false,
+    };
+  }
+
   static Future<void> _writeCompletionMarker(
     String staging, {
     required String sourcePath,

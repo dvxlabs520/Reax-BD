@@ -9,6 +9,7 @@ import '../core/errors/exceptions.dart';
 import '../core/platform/native_io.dart';
 import '../core/storage/lsm_storage_engine.dart';
 import '../core/wal/write_ahead_log.dart' show WriteAheadLog;
+import '../legacy/legacy_migrator.dart';
 import 'database_host.dart';
 import 'database_lock.dart';
 
@@ -74,45 +75,18 @@ const String restoreCompleteMarker = 'RESTORE_COMPLETE';
 Future<void> recoverInterruptedRestore(String path) async {
   final String absolute = p.absolute(await followLink(path));
   final Directory parent = Directory(p.dirname(absolute));
-  if (!await parent.exists()) return;
-  final String base = p.basename(absolute);
-  final List<Directory> staged = <Directory>[];
-  final List<File> rekeyArchives = <File>[];
-  final List<Directory> replaced = <Directory>[];
-  // Windows paths compare without regard to case (and the canonical path
-  // is lowercased there).
-  bool startsWith(String name, String prefix) => Platform.isWindows
-      ? name.toLowerCase().startsWith(prefix.toLowerCase())
-      : name.startsWith(prefix);
-  await for (final FileSystemEntity entity in parent.list()) {
-    final String name = p.basename(entity.path);
-    if (entity is File && startsWith(name, '$base.rekey-')) {
-      rekeyArchives.add(entity);
-    }
-    if (entity is! Directory) continue;
-    if (startsWith(name, '$base.importing-')) staged.add(entity);
-    if (startsWith(name, '$base.replaced-')) replaced.add(entity);
-  }
+  final _Leftovers leftovers = await _Leftovers.of(absolute);
+  final List<Directory> staged = leftovers.staged;
+  final List<File> rekeyArchives = leftovers.rekeyArchives;
+  final List<Directory> replaced = leftovers.replaced;
   if (staged.isEmpty && replaced.isEmpty && rekeyArchives.isEmpty) return;
-  // The names end in a timestamp: the newest sorts last.
-  int byName(Directory a, Directory b) => a.path.compareTo(b.path);
-  staged.sort(byName);
-  replaced.sort(byName);
 
   final Directory target = Directory(absolute);
   final bool targetMissing = !await File(
     p.join(absolute, databaseHeaderFileName),
   ).exists();
   if (targetMissing) {
-    Directory? complete;
-    for (final Directory dir in staged.reversed) {
-      if (await File(p.join(dir.path, restoreCompleteMarker)).exists()) {
-        complete = dir;
-        break;
-      }
-    }
-    final Directory? source =
-        complete ?? (replaced.isEmpty ? null : replaced.last);
+    final Directory? source = await leftovers.swapSource();
     if (source == null) return;
     if (await target.exists()) {
       // Nobody holds a lock on a directory without a database.
@@ -121,7 +95,7 @@ Future<void> recoverInterruptedRestore(String path) async {
     }
     await retryWhileBusy(() => source.rename(absolute));
     syncDirectory(parent.path);
-    if (identical(source, complete)) staged.remove(source);
+    staged.remove(source);
     replaced.remove(source);
   }
   final File marker = File(p.join(absolute, restoreCompleteMarker));
@@ -155,6 +129,74 @@ Future<void> recoverInterruptedRestore(String path) async {
   }
 }
 
+/// What restores and rekeys left next to a database directory, oldest first.
+final class _Leftovers {
+  _Leftovers._(this.staged, this.replaced, this.rekeyArchives);
+
+  static Future<_Leftovers> of(String absolute) async {
+    final List<Directory> staged = <Directory>[];
+    final List<Directory> replaced = <Directory>[];
+    final List<File> rekeyArchives = <File>[];
+    final Directory parent = Directory(p.dirname(absolute));
+    final String base = p.basename(absolute);
+    // Windows paths compare without regard to case (and the canonical path
+    // is lowercased there).
+    bool startsWith(String name, String prefix) => Platform.isWindows
+        ? name.toLowerCase().startsWith(prefix.toLowerCase())
+        : name.startsWith(prefix);
+    if (await parent.exists()) {
+      await for (final FileSystemEntity entity in parent.list()) {
+        final String name = p.basename(entity.path);
+        if (_createdAt(name) == null) continue;
+        if (entity is File && startsWith(name, '$base.rekey-')) {
+          rekeyArchives.add(entity);
+        }
+        if (entity is! Directory) continue;
+        if (startsWith(name, '$base.importing-')) staged.add(entity);
+        if (startsWith(name, '$base.replaced-')) replaced.add(entity);
+      }
+    }
+    // The names end in a timestamp: the newest sorts last.
+    int byName(Directory a, Directory b) => a.path.compareTo(b.path);
+    staged.sort(byName);
+    replaced.sort(byName);
+    return _Leftovers._(staged, replaced, rekeyArchives);
+  }
+
+  /// Copies made by restores, complete or not.
+  final List<Directory> staged;
+
+  /// Originals that a restore moved away.
+  final List<Directory> replaced;
+
+  final List<File> rekeyArchives;
+
+  /// The copy that takes the place of a database that is missing: the newest
+  /// complete restore, or else the original.
+  Future<Directory?> swapSource() async {
+    for (final Directory dir in staged.reversed) {
+      if (await _isComplete(dir)) return dir;
+    }
+    return replaced.isEmpty ? null : replaced.last;
+  }
+
+  static Future<bool> _isComplete(Directory staged) =>
+      File(p.join(staged.path, restoreCompleteMarker)).exists();
+}
+
+/// Whether opening [path] would find a database: one that is there, or one
+/// that a crash left next to it in the middle of a restore or of a 1.x
+/// migration. Changes nothing.
+Future<bool> databaseExistsAt(String path) async {
+  final String absolute = p.absolute(await followLink(p.canonicalize(path)));
+  Future<bool> hasHeader(String directory) =>
+      File(p.join(directory, databaseHeaderFileName)).exists();
+  if (await hasHeader(absolute)) return true;
+  if (await LegacyMigration.isInterruptedAfterCompletion(absolute)) return true;
+  final Directory? source = await (await _Leftovers.of(absolute)).swapSource();
+  return source != null && await hasHeader(source.path);
+}
+
 /// Where [path] points when it is a link, even to something that does not
 /// exist (a restore through the link that a crash interrupted), else [path].
 Future<String> followLink(String path) async {
@@ -172,18 +214,25 @@ Future<String> followLink(String path) async {
 /// as abandoned rather than in use by another process.
 const Duration _abandonedAfter = Duration(days: 1);
 
-/// Whether [path], whose name carries the time it was created in
-/// microseconds (`...-<micros>` or `...-<micros>.rxdb`), is abandoned.
-bool _isAbandoned(String path) {
-  final String name = p.basename(path);
+/// When the temporary file or directory called [name] was created, in
+/// microseconds: its name ends in it (`...-<micros>` or `...-<micros>.rxdb`).
+///
+/// Null for a number that is not a time, so a database or directory of the
+/// user that happens to be called `<database>.replaced-2` is never taken for
+/// one. Any time will do, as the clock of a device can be decades behind.
+int? _createdAt(String name) {
   final int? micros = int.tryParse(
     name.substring(name.lastIndexOf('-') + 1).replaceFirst('.rxdb', ''),
   );
-  // A plausible time, so a directory of the user that happens to be called
-  // `<database>.importing-2` is never taken for one of these.
-  return micros != null &&
-      micros > DateTime.utc(2024).microsecondsSinceEpoch &&
-      DateTime.now().microsecondsSinceEpoch - micros >
+  return micros != null && micros >= 10000000000 ? micros : null;
+}
+
+/// Whether [path], one of those, is abandoned. One from a clock that was
+/// wrong has no age.
+bool _isAbandoned(String path) {
+  final int created = _createdAt(p.basename(path)) ?? 0;
+  return created > DateTime.utc(2024).microsecondsSinceEpoch &&
+      DateTime.now().microsecondsSinceEpoch - created >
           _abandonedAfter.inMicroseconds;
 }
 
@@ -275,8 +324,9 @@ Future<void> installRestoredDatabase(
 ///
 /// Returns false when there is no database there.
 Future<bool> deleteDatabaseDirectory(String path) async {
-  // As the next open would: a restore that a crash interrupted could
-  // otherwise bring the database back.
+  // As the next open would: a restore or migration that a crash interrupted
+  // could otherwise bring the database back.
+  await LegacyMigration.recoverInterrupted(p.canonicalize(path));
   await recoverInterruptedRestore(p.canonicalize(path));
   final String target = p.absolute(await followLink(p.normalize(path)));
   if (!await File(p.join(target, databaseHeaderFileName)).exists()) {
@@ -286,6 +336,17 @@ Future<bool> deleteDatabaseDirectory(String path) async {
   // Windows does not delete open files.
   final DatabaseLock lock = await DatabaseLock.acquire(p.canonicalize(target));
   await lock.release();
+  // The same for the copies that recovery leaves alone while the database is
+  // in place. They go first: a crash here leaves the database as it was.
+  final _Leftovers leftovers = await _Leftovers.of(target);
+  for (final Directory old in leftovers.replaced) {
+    await _discardReplaced(old, target);
+  }
+  for (final Directory staged in leftovers.staged) {
+    if (await _Leftovers._isComplete(staged)) {
+      await retryWhileBusy(() => staged.delete(recursive: true));
+    }
+  }
 
   final Directory wal = Directory(p.join(target, 'wal'));
   final bool onlyOurs =

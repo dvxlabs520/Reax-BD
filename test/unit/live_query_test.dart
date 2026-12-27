@@ -277,6 +277,25 @@ void main() {
         expect(await stream.first, hasLength(1));
       });
 
+      test('a list or map compared with is fixed too', () async {
+        final List<Object?> tags = <Object?>['a', <String, dynamic>{}];
+        final Map<String, dynamic> place = <String, dynamic>{'city': 'x'};
+        final Stream<_Docs> byTags = db
+            .query('u')
+            .whereEquals('tags', tags)
+            .watch();
+        final Stream<_Docs> byPlace = db
+            .query('u')
+            .whereEquals('place', place)
+            .watch();
+        await db.put('u:1', <String, dynamic>{'tags': tags, 'place': place});
+        tags.add('b');
+        (tags[1]! as Map<String, dynamic>)['c'] = 1;
+        place['city'] = 'y';
+        expect(await byTags.first, hasLength(1));
+        expect(await byPlace.first, hasLength(1));
+      });
+
       test('results may be changed by who gets them', () async {
         await db.put('u:1', <String, dynamic>{'age': 1});
         final StreamIterator<_Docs> updates = StreamIterator<_Docs>(

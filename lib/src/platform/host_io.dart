@@ -33,8 +33,7 @@ final class _IoHost implements DatabaseHost {
   String canonicalize(String path) => p.canonicalize(path);
 
   @override
-  Future<bool> databaseExists(String path) =>
-      File(p.join(path, databaseHeaderFileName)).exists();
+  Future<bool> databaseExists(String path) => databaseExistsAt(path);
 
   @override
   Future<bool> deleteDatabase(String path) => deleteDatabaseDirectory(path);
@@ -85,8 +84,22 @@ final class _IoHost implements DatabaseHost {
   Future<String> resolveRestoreTarget(String path) => followLink(path);
 
   @override
-  Future<void> checkRestoreTarget(String path, {required bool overwrite}) =>
-      checkRestoreDirectory(path, overwrite);
+  Future<void> checkRestoreTarget(
+    String path, {
+    required bool overwrite,
+  }) async {
+    await checkRestoreDirectory(path, overwrite);
+    // The directory is free, but the database may be next to it. Restoring
+    // now would make the next open discard it.
+    if (!overwrite && await databaseExistsAt(path)) {
+      throw DatabaseLockedException(
+        'There is a database for "$path" already: a crash interrupted a '
+        'restore or a migration of it, and opening it completes that. Pass '
+        'overwrite: true to replace it.',
+        path: path,
+      );
+    }
+  }
 
   @override
   String createStaging(String path) =>
