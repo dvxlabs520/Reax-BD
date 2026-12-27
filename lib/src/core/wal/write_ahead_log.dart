@@ -573,10 +573,22 @@ final class WriteAheadLog {
       outcomes: outcomes,
     );
     _lastSequence = scan.lastSequence ?? 0;
+    var overtaken = false;
     if (scan.lastSequence == null) {
-      // An empty newest segment is named after the next sequence to write.
+      // An empty newest segment is named after the next sequence to write,
+      // unless the log went on in the previous one: that happens when its
+      // creation failed halfway and it could not be deleted.
       final first = _firstSequenceOf(last.path)!;
-      if (first - 1 > _lastSequence) _lastSequence = first - 1;
+      _lastSequence = first - 1;
+      for (final f in files.reversed.skip(1)) {
+        if (!await _holdsRecords(f)) continue;
+        final written = await _lastSequenceIn(f);
+        if (written != null && written > _lastSequence) {
+          _lastSequence = written;
+          overtaken = true;
+        }
+        break;
+      }
     }
     _writtenSequence = _lastSequence;
     _filePath = last.path;
@@ -584,6 +596,58 @@ final class WriteAheadLog {
     _goodOffset = await raf.length();
     await raf.setPosition(_goodOffset);
     _file = raf;
+    if (overtaken) {
+      // Its name would claim sequences that the previous segment holds.
+      try {
+        await _rotate();
+      } catch (_) {
+        await _file?.close();
+        _file = null;
+        rethrow;
+      }
+      try {
+        await last.delete();
+      } catch (_) {
+        // Harmless while empty; retried by the next checkpoint.
+      }
+    }
+  }
+
+  /// Whether [segment] was ever written to after its header.
+  static Future<bool> _holdsRecords(File segment) async =>
+      await segment.length() > RecordCodec.fileHeaderSize;
+
+  /// The highest sequence number in the valid part of [segment].
+  static Future<int?> _lastSequenceIn(File segment) async {
+    final reader = await _SegmentReader.open(segment.path);
+    try {
+      if (!await reader.readHeader()) return null;
+      int? last;
+      while (true) {
+        final batch = await reader.next();
+        if (batch.isEmpty) return last;
+        for (final (e, _) in batch) {
+          if (last == null || e.sequenceNumber > last) last = e.sequenceNumber;
+        }
+      }
+    } finally {
+      await reader.close();
+    }
+  }
+
+  /// For each of [files], the first sequence number of the next segment that
+  /// was written to, or null when there is none. The segment owns every
+  /// sequence from there on. An empty segment owns nothing, whatever its
+  /// name says: its creation may have failed, and the log gone on in the
+  /// segment before it.
+  static Future<List<int?>> _supersededFrom(List<File> files) async {
+    final out = List<int?>.filled(files.length, null);
+    int? next;
+    for (var i = files.length - 1; i >= 0; i--) {
+      out[i] = next;
+      if (await _holdsRecords(files[i])) next = _firstSequenceOf(files[i].path);
+    }
+    return out;
   }
 
   /// Scans [file] and applies the recovery policy to a damaged region.
@@ -592,14 +656,19 @@ final class WriteAheadLog {
   /// write (repaired when [repair] is true, ignored otherwise) only if no
   /// valid record from a later write follows it. In a non-final segment
   /// whose successor starts at [nextFirst], what counts is that no sequence
-  /// number below [nextFirst] is missing: anything from [nextFirst] on is
-  /// what a failed write left behind when it could not be cut off, was never
-  /// acknowledged, and is not passed to [onEntry]. Anything else throws
-  /// [CorruptionException] and leaves the file untouched.
+  /// number below [nextFirst] is missing, given that earlier segments reach
+  /// [reached]. Anything else throws [CorruptionException] and leaves the
+  /// file untouched.
+  ///
+  /// Entries from [supersededFrom] on are what a failed write left behind
+  /// when it could not be cut off. A later segment holds the writes with
+  /// those numbers, so they are not passed to [onEntry].
   Future<_SegmentScan> _checkedScan(
     File file, {
     required bool isLast,
     int? nextFirst,
+    int? supersededFrom,
+    int reached = 0,
     bool repair = false,
     void Function(WalEntry entry, int frameBytes)? onEntry,
   }) async {
@@ -618,7 +687,7 @@ final class WriteAheadLog {
             if (lastSeq == null || e.sequenceNumber > lastSeq) {
               lastSeq = e.sequenceNumber;
             }
-            if (nextFirst == null || e.sequenceNumber < nextFirst) {
+            if (supersededFrom == null || e.sequenceNumber < supersededFrom) {
               onEntry?.call(e, n);
             }
           }
@@ -637,7 +706,8 @@ final class WriteAheadLog {
     if (scan.isClean) return scan;
 
     final first = _firstSequenceOf(file.path);
-    final base = scan.lastSequence ?? (first == null ? 0 : first - 1);
+    var base = scan.lastSequence ?? (first == null ? 0 : first - 1);
+    if (reached > base) base = reached;
     if (!isLast && (nextFirst == null || nextFirst > base + 1)) {
       throw CorruptionException(
         scan.shortHeader
@@ -1032,6 +1102,8 @@ final class WriteAheadLog {
     final files = await _listFiles();
     final outcomes = _Outcomes();
     final ends = <int>[];
+    final superseded = await _supersededFrom(files);
+    var reached = 0;
     for (var i = 0; i < files.length; i++) {
       final cached = _openScan;
       if (cached != null &&
@@ -1046,21 +1118,27 @@ final class WriteAheadLog {
       final scan = await _checkedScan(
         files[i],
         isLast: isLast,
-        nextFirst: isLast ? null : _firstSequenceOf(files[i + 1].path),
+        nextFirst: isLast
+            ? null
+            : superseded[i] ?? _firstSequenceOf(files.last.path),
+        supersededFrom: superseded[i],
+        reached: reached,
         // The active segment was repaired at open and may be mid-append.
         repair: files[i].path != _filePath,
         onEntry: (e, _) => outcomes.observe(e),
       );
       ends.add(scan.validEnd);
+      final lastSequence = scan.lastSequence;
+      if (lastSequence != null && lastSequence > reached) {
+        reached = lastSequence;
+      }
     }
     final checkpointFloor = outcomes.checkpointFloor;
     final committed = outcomes.committed;
     final aborted = outcomes.aborted;
     for (var i = 0; i < files.length; i++) {
       if (ends[i] == 0) continue;
-      final nextFirst = i + 1 < files.length
-          ? _firstSequenceOf(files[i + 1].path)
-          : null;
+      final from = superseded[i];
       final reader = await _SegmentReader.open(files[i].path, limit: ends[i]);
       try {
         if (!await reader.readHeader()) continue;
@@ -1070,7 +1148,7 @@ final class WriteAheadLog {
           for (final (e, _) in batch) {
             if (e.sequenceNumber <= checkpointFloor) continue;
             // Left by a failed write; see [_checkedScan].
-            if (nextFirst != null && e.sequenceNumber >= nextFirst) continue;
+            if (from != null && e.sequenceNumber >= from) continue;
             if (e.type != WalEntryType.put && e.type != WalEntryType.delete) {
               continue;
             }
@@ -1130,9 +1208,10 @@ final class WriteAheadLog {
           : (_bytesSinceCheckpoint - coveredBytes).clamp(0, 1 << 62);
 
       final files = await _listFiles();
+      final superseded = await _supersededFrom(files);
       for (var i = 0; i + 1 < files.length; i++) {
-        final nextFirst = _firstSequenceOf(files[i + 1].path);
-        // File i only contains sequences < nextFirst.
+        final nextFirst = superseded[i];
+        // Only sequences < nextFirst count in file i.
         if (nextFirst != null && nextFirst - 1 <= upToSequence) {
           try {
             await files[i].delete();
