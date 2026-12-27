@@ -16,6 +16,7 @@ has limits, the limits are stated.
 - [Cache](#cache)
 - [Keeping every value in memory](#keeping-every-value-in-memory)
 - [Running the engine in a background isolate](#running-the-engine-in-a-background-isolate)
+- [On the web](#on-the-web)
 - [Queries, indexes and the total order](#queries-indexes-and-the-total-order)
 - [Encryption](#encryption)
 - [TTL and expiry](#ttl-and-expiry)
@@ -434,6 +435,40 @@ engines, logging. A command-line tool or a server gains little from it.
 `importFrom` returns a database in the calling isolate; reopen it with
 `background: true` if you need that.
 
+## On the web
+
+Added in 2.8.0. The package runs in a browser compiled to JavaScript or to
+WebAssembly. The API, the queries, the transactions and the encryption format
+are the same; what is under them changes.
+
+- **Storage.** Each database is an IndexedDB database named after `path`. All
+  its entries are read into memory when it opens, and reads are served from
+  there. A write, a batch or a transaction is one IndexedDB transaction, so all
+  of it is saved or none. There is no log, no compaction and no cache.
+- **Durability.** With `SyncMode.full` the browser is asked to flush the
+  transaction to disk before the write returns (`durability: 'strict'`). The
+  other modes leave that to the browser.
+- **One tab at a time.** A lock (Web Locks) belongs to the tab that has the
+  database open. Another tab that opens it waits a second, in case the first
+  one is being reloaded, and then gets a `DatabaseLockedException`.
+- **Secure pages.** Browsers offer Web Locks and Web Crypto only over https and
+  on localhost. On another page nothing keeps two tabs apart, and deriving the
+  key of a passphrase blocks the page for some seconds.
+- **Space.** The browser decides how much a site can store, and may delete the
+  data of sites that are rarely used. Ask it not to with
+  `navigator.storage.persist()`. A write that does not fit throws a
+  `StorageException` and changes nothing.
+- **Numbers in JavaScript.** There, every number is a double: `5.0` is read back
+  as the int `5`, and integers beyond 2^53 are not exact. In WebAssembly they
+  are the same as on other platforms.
+- **Not available:** `exportTo`, `importFrom` and `FileLogOutput`, because there
+  are no files. Use `exportToBytes` and `importFromBytes`; the archives are the
+  same, so a backup made on a phone can be restored in a browser.
+  `background: true` is accepted and does nothing.
+
+`ReaxDB.databaseExists(path)` and `ReaxDB.deleteDatabase(path)` work on every
+platform.
+
 ## Queries, indexes and the total order
 
 All value comparisons — conditions, `orderBy`, aggregation, `distinct`,
@@ -473,6 +508,46 @@ changed during the query is judged by its old or its new content.
 `count()` without conditions counts keys, so it includes values stored under
 `collection:` that are not documents. `update` sets top-level fields; a dotted
 name such as `address.city` is stored as a field with that name.
+
+`whereAny` takes alternatives, each a function that adds conditions to the
+query it is given. A document has to satisfy at least one of them, besides the
+other conditions. Alternatives can be nested, an empty list matches nothing,
+and one without conditions matches everything. Indexes are used when one serves
+the other conditions, or when every alternative has one that serves it.
+
+### Watching a query
+
+`query.watch()` returns a stream with the result now and after every change
+that affects it. It works with every condition, `orderBy`, `limit` and joins,
+and each listener has its own run.
+
+- Changes that cannot alter the result do not run the query, and changes that
+  come together run it once. A slow query rests as long as it takes, so it
+  never uses the thread all the time.
+- A document that expires leaves the result when it does.
+- While the subscription is paused nothing runs. On resume it runs once if
+  something changed.
+- An error is delivered and the stream goes on. It ends when the database
+  closes, also through `rekey`.
+
+`collection.watchQuery((query) => query.whereEquals(...))` does the same with
+typed objects.
+
+### Unique indexes
+
+`createIndex(collection, fields, unique: true)` refuses a write that would give
+two documents the same values in `fields`, with a `UniqueConstraintException`
+that names both ids. It is checked inside the write pipeline, so two writes at
+the same time cannot both pass.
+
+- A document in which one of the fields is null or missing is never refused.
+- Values are equal as in `whereEquals`: `5` and `5.0` are the same.
+- A batch or transaction is checked as a whole, so it can swap two values.
+  When it is refused, nothing of it is written.
+- An expired document does not count.
+- Creating the index fails when there are repeated values already.
+- `importEntries` reports a refused entry and goes on.
+- Backups keep the index and that it is unique.
 
 Collection names must not contain `:`, because document keys are
 `collection:id` and are split at the first `:`. `query`, `collection` and

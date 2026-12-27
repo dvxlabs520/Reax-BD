@@ -7,15 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.8.0] - 2026-12-27
 
-The result of a full review of the package. Your code and your files keep
-working as they are. Updating is recommended for everyone, above all if you use
-indexes, `background: true` or `rekey`.
+Runs on the web, watches queries, has "or" conditions and unique indexes, and is
+much faster with large queries and with encryption. It is also the result of a
+full review of the package. Your code and your files keep working as they are.
+Updating is recommended for everyone, above all if you use indexes,
+`background: true` or `rekey`.
 
 **If you use indexes**, read this once: documents written by an earlier
 version as a `Map<dynamic, dynamic>`, or with nested objects that have a
 `toJson` method, may be missing from an index. Rebuild it with `dropIndex`
 followed by `createIndex`. Documents written as plain `Map<String, dynamic>`
 are not affected, unless you changed the map before its `put` finished.
+
+### Added
+
+- **Web support**, in JavaScript and WebAssembly. Data is kept in IndexedDB,
+  every write or transaction is atomic, and one tab at a time can have a
+  database open. See "On the web" in `ADVANCED.md`.
+- `query.watch()` is a stream with the result of a query, now and after every
+  change that affects it. `collection.watchQuery()` does it with typed objects.
+- `query.whereAny([...])` matches documents that satisfy at least one of several
+  groups of conditions, and uses indexes when it can.
+- `createIndex(collection, fields, unique: true)` refuses a document that repeats
+  the values of another one, with `UniqueConstraintException`.
+- `exportToBytes()` and `ReaxDB.importFromBytes()`: backups without files.
+- `ReaxDB.deleteDatabase(path)` and `ReaxDB.databaseExists(path)`.
+
+### Faster
+
+- Queries, scans and `getBatch` read many entries at a time. A query with 20,000
+  results out of 40,000 documents takes 53 ms instead of 408 with an index, and
+  51 instead of 129 without one.
+- AES-256-GCM takes about a fourteenth of the time for a small document. The
+  bytes are the same as before.
+- `count()`, `scan`, `keys` and `exportTo` take about a third of the time.
 
 ### Fixed
 

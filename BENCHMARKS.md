@@ -62,14 +62,13 @@ reproduce or vary this.
 
 ## ReaxDB and Hive
 
-Measured on 16 October 2026, on the same machine as everything else on this
-page, with [`benchmark/hive_comparison.dart`](benchmark/hive_comparison.dart)
-built AOT, against `hive_ce` 2.22.0. Both databases store the same documents
+Measured on 27 December 2026 with ReaxDB 2.8.0, on the same machine as
+everything else on this page (now macOS 27.2.1 and Dart 3.14.3), with
+[`benchmark/hive_comparison.dart`](benchmark/hive_comparison.dart) built AOT,
+against `hive_ce` 2.22.0. Both databases store the same documents
 (`{id, name, category, score, active, payload}` with a 200-byte payload).
 Every scenario ran three times on a fresh database, and the median
-repetition is reported. The ReaxDB numbers are from 2.5.0, which adds
-`keepInMemory` and moves LSM maintenance off the write path. The open rows
-were measured again after the last change to how memory mode loads.
+repetition is reported.
 
 ```bash
 dart compile exe benchmark/hive_comparison.dart -o hive_comparison
@@ -85,57 +84,68 @@ returns before the data is flushed. "ReaxDB memory" is a database opened with
 
 | Scenario | ReaxDB | ReaxDB memory | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write, one at a time | 19.0k/s | 19.2k/s | 23.5k/s |
-| Write that survives an app kill (`SyncMode.os`) | 51.1k/s | | |
-| Write with no flush | 144.7k/s (`SyncMode.none`) | | 67.1k/s (`put`) |
-| Durable batch of 500 | 199.5k/s | | 309.1k/s |
-| Read, warm | 44.3k/s | 0.99M/s (`getSync` 1.16M/s) | 0.78M/s |
-| Read, first after reopening | 42.9k/s | 0.61M/s | 0.77M/s |
-| Open | 11.0 ms | 177 ms | 261 ms |
-| Iterate every document once | 0.18M/s | 0.53M/s | 18.1M/s |
-| Query, 20,000 results | 449 ms (indexed) | 24 ms (no index), 74 ms (indexed) | 3.9 ms (`values.where`) |
+| Durable write, one at a time | 20.4k/s | 20.5k/s | 25.4k/s |
+| Write that survives an app kill (`SyncMode.os`) | 58.8k/s | | |
+| Write with no flush | 150.5k/s (`SyncMode.none`) | | 92.2k/s (`put`) |
+| Durable batch of 500 | 211.4k/s | | 324.9k/s |
+| Read, warm | 51.6k/s | 1.31M/s (`getSync` 1.43M/s) | 0.89M/s |
+| Read, first after reopening | 51.4k/s | 0.78M/s | 0.87M/s |
+| Open | 10.6 ms | 164 ms | 256 ms |
+| Iterate every document once | 0.26M/s | 0.60M/s | 22.1M/s |
+| Query, 20,000 results | 70 ms (indexed) | 24 ms (no index), 37 ms (indexed) | 3.4 ms (`values.where`) |
 | Size on disk | 31.5 MB | 31.5 MB | 32.0 MB |
 
 **10,000 documents**
 
 | Scenario | ReaxDB | ReaxDB memory | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write, one at a time | 21.6k/s | 22.7k/s | 22.7k/s |
-| Durable batch of 500 | 336k/s | | 419k/s |
-| Read, warm | 1.07M/s | 1.33M/s (`getSync` 2.20M/s) | 2.22M/s |
-| Read, first after reopening | 44.2k/s | 0.71M/s | 1.62M/s |
-| Open | 1.8 ms | 15 ms | 20 ms |
-| Iterate every document once | 0.47M/s | 0.72M/s | 26.5M/s |
-| Query, 2,000 results | 4.7 ms (indexed) | 1.1 ms (no index) | 0.23 ms |
+| Durable write, one at a time | 22.4k/s | 23.4k/s | 23.3k/s |
+| Durable batch of 500 | 341k/s | | 391k/s |
+| Read, warm | 1.41M/s | 1.49M/s (`getSync` 2.24M/s) | 2.15M/s |
+| Read, first after reopening | 50.9k/s | 1.06M/s | 1.72M/s |
+| Open | 1.7 ms | 14 ms | 20 ms |
+| Iterate every document once | 0.95M/s | 0.83M/s | 35.7M/s |
+| Query, 2,000 results | 1.7 ms (indexed) | 1.0 ms (no index) | 0.24 ms |
 
 What this shows:
 
 - **Durable writes cost about the same in both.** The fsync dominates; at
   100,000 documents ReaxDB is about 20% slower.
-- **Writes that skip the flush are faster in ReaxDB**: 144.7k/s with
-  `SyncMode.none` against 67.1k/s for Hive's `put` at 100,000 documents.
-  `SyncMode.os`, which also survives an app kill, runs at 51.1k/s.
-- **Batches are within a factor of 1.5.** Before 2.5.0 a durable
-  `putBatch` at 100,000 documents ran at 59.9k/s, a fifth of Hive's; moving
-  flushes and compaction off the write path and a constant-time record cache
-  brought it to 199.5k/s.
+- **Writes that skip the flush are faster in ReaxDB**: 150.5k/s with
+  `SyncMode.none` against 92.2k/s for Hive's `put` at 100,000 documents.
+  `SyncMode.os`, which also survives an app kill, runs at 58.8k/s.
+- **Batches are within a factor of 1.6.**
 - **With `keepInMemory`, point reads are close to Hive's or faster**: about
-  1.3 times faster at 100,000 documents, the same with `getSync` at 10,000.
+  1.5 times faster at 100,000 documents, the same with `getSync` at 10,000.
   The first read of each value after opening decodes it, so it is slower
   than Hive, which decodes everything while opening. Without `keepInMemory`,
   ReaxDB reads from disk.
-- **Opening in memory mode is faster than Hive's open**: 177 ms against
-  261 ms at 100,000 documents. ReaxDB loads each table with one read and
+- **Opening in memory mode is faster than Hive's open**: 164 ms against
+  256 ms at 100,000 documents. ReaxDB loads each table with one read and
   decodes values on first use, while Hive decodes everything up front.
   Without `keepInMemory`, ReaxDB opens in about 11 ms.
-- **Iteration and queries are still clearly faster in Hive.** Hive hands
-  out the objects it stores; ReaxDB returns copies, so changing a result
-  never changes the database, and its scans are streams. A query that
-  returns 20,000 documents copies 20,000 maps.
+- **Large queries improved, and are still faster in Hive.** The indexed query
+  with 20,000 results took 449 ms before 2.8.0, which reads the documents
+  together instead of one by one, and takes 70 ms now. Hive hands out the
+  objects it stores; ReaxDB returns copies, so changing a result never
+  changes the database, and its scans are streams.
 - **On disk the two are the same size.**
 
 These are numbers for one machine and one document shape. Benchmark your
 own data before deciding.
+
+## Encryption
+
+Measured on 27 December 2026 with 40,000 documents of about 150 bytes and
+`EncryptionConfig.aes256FromPassphrase`, AOT, median of five runs. Up to 2.7.0
+the authentication of AES-256-GCM took most of the time; 2.8.0 does it a byte
+at a time instead of a bit at a time and writes the same bytes.
+
+| Scenario | Before | 2.8.0 |
+| --- | ---: | ---: |
+| Query, 20,000 results, indexed | 2,430 ms | 173 ms |
+| Query, 20,000 results, no index | 4,019 ms | 286 ms |
+| `count()` | 3,900 ms | 252 ms |
 
 ## Background isolate
 

@@ -47,24 +47,26 @@ a relative path points to a read-only folder, and `open` fails with a
 `StorageException`.
 
 Needs Dart 3.12 or later (Flutter 3.44 or later). Runs on Android, iOS,
-macOS, Windows, Linux and the Dart VM. It does not run on the web yet.
+macOS, Windows, Linux, the web and the Dart VM.
 
 ## New in 2.8.0
 
-A release about reliability: the whole package was reviewed, and what the
-review found is fixed. Updating is recommended for everyone, and neither the
-API nor the files on disk need any change from you.
+- **Runs in the browser**, in JavaScript and WebAssembly. [What is different
+  there](#on-the-web).
+- **`query.watch()`**: the result of a query, now and after every change that
+  affects it.
+- **"Or" in queries** with `whereAny`, and **unique indexes** that refuse a
+  repeated email or username.
+- **Large queries are several times faster**, and encrypted databases read and
+  write about ten times faster.
+- **Safer data.** The whole package was reviewed and what the review found is
+  fixed. Every release now has to pass [new
+  checks](#tested-before-every-release) against databases and results of the
+  versions before it.
 
-- Indexes always match the stored documents, and `whereIn` no longer misses a
-  document that changes during the query.
-- An app killed in the middle of a write, a `rekey` or a restore finds its data
-  complete when it opens again, in more cases than before.
-- Every release now has to pass [new checks](#tested-before-every-release)
-  against databases and results of the versions before it.
-
-**If you use indexes**, read the note at the top of the
-[changelog](CHANGELOG.md): some documents written by earlier versions may need
-their index to be rebuilt once.
+Your code and your files keep working as they are. **If you already use
+indexes**, read the note at the top of the [changelog](CHANGELOG.md): some
+documents written by earlier versions may need their index to be rebuilt once.
 
 ## What you get
 
@@ -72,7 +74,7 @@ their index to be rebuilt once.
   flushed before `put` returns. A crash or a power cut does not lose it
   (with [one limit on Apple devices](ADVANCED.md#durability-contract)).
 - **Queries.** Filter, sort and page documents, with indexes to make it
-  fast.
+  fast and to keep values unique.
 - **Transactions.** Change several keys at once: all of the changes are
   saved, or none.
 - **Encryption.** AES-256-GCM, which also detects tampering.
@@ -90,28 +92,29 @@ Both are pure Dart. This table compares documented features, with
 | | ReaxDB | Hive (`hive_ce`) |
 | --- | --- | --- |
 | Each write flushed to disk before it returns | Yes, by default | No, call `flush()` |
-| Queries and indexes | Yes | No, key/value only |
+| Queries and indexes | Yes, unique indexes too | No, key/value only |
+| Live queries | Yes, `query.watch()` | No, you can listen to keys |
 | Transactions over several keys | Yes | Not in the documented API |
 | Encryption | AES-256-GCM (authenticated) | AES-256-CBC |
 | Entries that expire (TTL) | Yes | No |
 | Typed objects | `toJson`/`fromJson`, no code generation | `TypeAdapter`s, usually generated |
 | Reads | Cached, data on disk; or every value in memory with `keepInMemory: true` (2.5.0) | Normal boxes keep every value in memory |
 | Background isolate | Yes, `background: true` (2.6.0) | Yes (`IsolatedHive`) |
-| Web | Not yet | Yes (IndexedDB) |
+| Web | Yes, JavaScript and WebAssembly (IndexedDB, 2.8.0) | Yes (IndexedDB) |
 
 Speed, measured on the same machine with 100,000 documents (details and
 smaller sizes in [BENCHMARKS.md](BENCHMARKS.md#reaxdb-and-hive)):
 
 | | ReaxDB | ReaxDB, `keepInMemory` | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write | 19.0k/s | 19.2k/s | 23.5k/s (`put` + `flush`) |
-| Batch of 500 | 199.5k/s | | 309.1k/s |
-| Read | 44.3k/s | 0.99M/s | 0.78M/s |
-| Open | 11 ms | 177 ms | 261 ms |
-| Query, 20,000 results | 449 ms | 24 ms | 3.9 ms (`values.where`) |
+| Durable write | 20.4k/s | 20.5k/s | 25.4k/s (`put` + `flush`) |
+| Batch of 500 | 211.4k/s | | 324.9k/s |
+| Read | 51.6k/s | 1.31M/s | 0.89M/s |
+| Open | 11 ms | 164 ms | 256 ms |
+| Query, 20,000 results | 70 ms | 24 ms | 3.4 ms (`values.where`) |
 
-Choose Hive if you need the web, or the fastest possible iteration over
-everything you store. Choose ReaxDB if losing a write is not acceptable, or
+Choose Hive if you need the fastest possible iteration over everything you
+store. Choose ReaxDB if losing a write is not acceptable, or
 if you need queries, transactions or expiry.
 
 ## Moving from Hive? (2.7.0)
@@ -175,6 +178,22 @@ final londoners = await db.query('users')
     .find();
 ```
 
+Conditions add up. For "or", list the alternatives with `whereAny` (2.8.0):
+
+```dart
+final some = await db.query('users').whereAny([
+  (q) => q.whereEquals('city', 'London'),
+  (q) => q.whereGreaterThan('age', 40),
+]).find();
+```
+
+An index can also keep values unique (2.8.0). Saving a second user with the
+same email then throws `UniqueConstraintException`, and nothing is written:
+
+```dart
+await db.createIndex('users', ['email'], unique: true);
+```
+
 ### Typed objects
 
 No code generation: give ReaxDB your `fromJson` and `toJson`.
@@ -206,12 +225,14 @@ final adults = await users.where('age', QueryOperator.greaterThan, 18);
 db.watch('users:*').listen((event) => print('${event.type} ${event.key}'));
 ```
 
-With `reaxdb_flutter`, a query becomes a stream for `StreamBuilder`. It runs
-again whenever the collection changes:
+A query can be watched too (2.8.0). The stream gives the result now and after
+every change that affects it, ready for a `StreamBuilder`:
 
 ```dart
-final stream = db.watchQuery(db.query('users').whereEquals('city', 'London'));
+final stream = db.query('users').whereEquals('city', 'London').watch();
 ```
+
+Create it once, in `initState`, not in `build`.
 
 ### Transactions
 
@@ -272,6 +293,9 @@ final restored = await ReaxDB.importFrom(
 The backup file is not encrypted unless you pass `encryption:` to
 `exportTo` (and the same to `importFrom` as `archiveEncryption:`).
 
+`exportToBytes()` and `ReaxDB.importFromBytes(...)` do the same in memory
+(2.8.0), to upload a backup or to use one on the web.
+
 ### Schema migrations
 
 ```dart
@@ -314,6 +338,29 @@ then runs in an isolate of its own, so a long compaction never freezes the
 UI. The API is the same; each call costs a few microseconds more. See
 [ADVANCED.md](ADVANCED.md#running-the-engine-in-a-background-isolate).
 
+### On the web
+
+The same code runs in a browser (2.8.0). Data is kept in IndexedDB, and `path`
+is just a name:
+
+```dart
+final db = await ReaxDB.open(path: 'app');
+```
+
+What is different there:
+
+- One tab at a time can have a database open. A second one gets a
+  `DatabaseLockedException`.
+- Every value is loaded into memory when the database opens.
+- Serve the page over https, or from localhost. Elsewhere browsers offer no
+  locks, so nothing stops two tabs from writing over each other.
+- There are no files and no isolates: use `exportToBytes` instead of
+  `exportTo`, and `background: true` has no effect.
+- The browser can delete the data of a site when the disk is full, and so can
+  the user. Keep a copy elsewhere of what must not be lost.
+
+[ADVANCED.md](ADVANCED.md#on-the-web) has the details.
+
 ### Import data from anywhere (2.7.0)
 
 `importEntries` writes key/value pairs from any source (a JSON file,
@@ -353,8 +400,8 @@ values with `putBatch` is fast in every mode.
 
 ## Tested before every release
 
-More than 1,100 tests run on Linux, macOS and Windows, with the current stable
-Flutter and the one before it. Three of the checks look for what an update
+More than 1,200 tests run on Linux, macOS, Windows and Chrome, with the
+current stable Flutter and the one before it. Three of the checks look for what an update
 could break in your app:
 
 - **Your database still opens.** Databases written by earlier versions, from

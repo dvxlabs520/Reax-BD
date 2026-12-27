@@ -7,9 +7,8 @@
 /// one of them for an experiment, import it from `src/` and accept that it
 /// may move.
 ///
-/// This entry point depends on `dart:io` (the storage engine writes files),
-/// so it targets the Dart VM and Flutter on desktop and mobile. It is not
-/// usable on the web.
+/// It works on every platform: databases are files on the Dart VM, mobile and
+/// desktop, and IndexedDB databases in a browser.
 library;
 
 // Database facade and simple API.
