@@ -506,7 +506,8 @@ final class LsmTree {
   /// subscription is cancelled (a stream that is never listened to keeps
   /// them until [close]). [limitHint] sizes the first read of each table
   /// for scans that will stop early. With [of] the tables of that snapshot
-  /// are read instead of the current ones.
+  /// are read instead of the current ones, and it is the snapshot that keeps
+  /// them alive: release it after the stream.
   Stream<List<SSTableEntry>> scan({
     Uint8List? startKey,
     Uint8List? endKey,
@@ -515,8 +516,7 @@ final class LsmTree {
     TableSnapshot? of,
   }) {
     _ensureOpen();
-    final v = of?._version ?? _current;
-    v.refs++;
+    final v = of?._version ?? _pin();
     bool overlaps(SSTable t) =>
         (startKey == null || ByteKey.compareBytes(t.maxKey, startKey) >= 0) &&
         (endKey == null || ByteKey.compareBytes(t.minKey, endKey) < 0);
@@ -543,7 +543,8 @@ final class LsmTree {
       ];
       if (tables.isNotEmpty) sources.add(_concat(tables, rangeOf));
     }
-    return _pinned(mergeChunks(sources, reverse: reverse), v);
+    final merged = mergeChunks(sources, reverse: reverse);
+    return of == null ? _pinned(merged, v) : merged;
   }
 
   /// Calls [visit] with every entry of every table, OLDEST data first: the

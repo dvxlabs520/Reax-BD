@@ -221,12 +221,15 @@ Future<int> _exportArchive(
           'schemaVersion': db._header.schemaVersion,
           'createdAtMs': DateTime.now().millisecondsSinceEpoch,
           'indexes': <Map<String, dynamic>>[
+            // Whether the values are unique is not known until a unique
+            // index is complete, and restoring does not check it again.
             for (final IndexDefinition d in db._indexes.listIndexes())
-              <String, dynamic>{
-                'collection': d.collection,
-                'fields': d.fields,
-                if (d.unique) 'unique': true,
-              },
+              if (!d.unique || db._indexes.isComplete(d))
+                <String, dynamic>{
+                  'collection': d.collection,
+                  'fields': d.fields,
+                  if (d.unique) 'unique': true,
+                },
           ],
         }),
       ),

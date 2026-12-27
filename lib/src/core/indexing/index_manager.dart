@@ -50,11 +50,15 @@ final class IndexManager {
   ///
   /// [decodeLiveDocument] is [decodeDocument] that returns null for a
   /// document that has expired: it no longer holds its unique values.
+  /// [onExpired] receives the keys of those that [checkUnique] came across,
+  /// to be deleted later: until then, every check that finds them again has
+  /// to load them.
   IndexManager({
     required this._storage,
     required this._decodeDocument,
     DocumentDecoder? decodeLiveDocument,
     ExclusiveRunner? exclusive,
+    this._onExpired,
   }) : _decodeLiveDocument = decodeLiveDocument ?? _decodeDocument,
        _exclusive = exclusive ?? _unguarded;
 
@@ -66,6 +70,7 @@ final class IndexManager {
   final DocumentDecoder _decodeDocument;
   final DocumentDecoder _decodeLiveDocument;
   final ExclusiveRunner _exclusive;
+  final void Function(List<String> keys)? _onExpired;
 
   /// Loaded definitions keyed by `collection NUL fieldSpec`.
   final Map<String, IndexDefinition> _indexes = {};
@@ -164,7 +169,8 @@ final class IndexManager {
 
     try {
       await _deletePostings(definition, ensureNotDropped);
-      await _backfill(definition, ensureNotDropped, verify: verify);
+      await _backfill(definition, ensureNotDropped);
+      if (unique && verify) await _verifyUnique(definition);
       await _exclusive(() async {
         ensureNotDropped();
         await _storage.put(
@@ -189,6 +195,11 @@ final class IndexManager {
       rethrow;
     }
   }
+
+  /// Whether [definition] has been built, so that it holds for every
+  /// document.
+  bool isComplete(IndexDefinition definition) =>
+      !_building.contains(_key(definition.collection, definition.fieldSpec));
 
   /// Drops the index over [fields] of [collection] and deletes all of its
   /// postings and metadata.
@@ -278,9 +289,7 @@ final class IndexManager {
   /// swap their values.
   ///
   /// An index still being built is enforced too, against the documents it
-  /// has reached. Every document is checked when its posting is added, by a
-  /// write or by the backfill, so whichever of two equal ones comes second is
-  /// refused.
+  /// has reached. Those it reaches later are checked when it has them all.
   Future<void> checkUnique(
     String collection,
     Map<String, Map<String, dynamic>?> changes,
@@ -301,25 +310,8 @@ final class IndexManager {
     final Map<ByteKey, List<(String, List<dynamic>)>> claims =
         <ByteKey, List<(String, List<dynamic>)>>{};
 
-    void check(String id, List<dynamic> values, ByteKey key) {
-      for (final (String other, List<dynamic> taken)
-          in claims[key] ?? const <(String, List<dynamic>)>[]) {
-        bool same = true;
-        for (int i = 0; i < values.length && same; i++) {
-          same = valuesEqual(values[i], taken[i]);
-        }
-        if (same) {
-          throw UniqueConstraintException(
-            'Document "$other" cannot be stored: "$id" has the same values '
-            'in the unique index ${definition.name}',
-            collection: definition.collection,
-            fields: definition.fields,
-            id: other,
-            existingId: id,
-          );
-        }
-      }
-    }
+    void check(String id, List<dynamic> values, ByteKey key) =>
+        _refuseEqual(definition, id, values, claims[key]);
 
     for (final MapEntry<String, Map<String, dynamic>?> change
         in changes.entries) {
@@ -334,6 +326,7 @@ final class IndexManager {
     if (claims.isEmpty) return;
 
     final Uint8List documentPrefix = utf8.encode('${definition.collection}:');
+    final List<String> expired = <String>[];
     await for (final KeyValue pair in _storage.scanRanges(<KeyRange>[
       for (final ByteKey key in claims.keys) _postingsOf(key.bytes),
     ])) {
@@ -346,11 +339,106 @@ final class IndexManager {
                 ..add(utf8.encode(id)))
               .takeBytes();
       final Uint8List? stored = await _storage.get(key);
-      final (ByteKey, List<dynamic>)? taken = stored == null
-          ? null
-          : _claim(definition, _decodeLiveDocument(key, stored));
+      if (stored == null) continue;
+      final Map<String, dynamic>? document = _decodeLiveDocument(key, stored);
+      if (document == null) expired.add('${definition.collection}:$id');
+      final (ByteKey, List<dynamic>)? taken = _claim(definition, document);
       if (taken != null) check(id, taken.$2, taken.$1);
     }
+    if (expired.isNotEmpty) _onExpired?.call(expired);
+  }
+
+  /// Throws when one of [others] has the same [values] as the document [id].
+  static void _refuseEqual(
+    IndexDefinition definition,
+    String id,
+    List<dynamic> values,
+    List<(String, List<dynamic>)>? others,
+  ) {
+    if (others == null) return;
+    for (final (String other, List<dynamic> taken) in others) {
+      bool same = true;
+      for (int i = 0; i < values.length && same; i++) {
+        same = valuesEqual(values[i], taken[i]);
+      }
+      if (same) {
+        throw UniqueConstraintException(
+          'Document "$other" cannot be stored: "$id" has the same values '
+          'in the unique index ${definition.name}',
+          collection: definition.collection,
+          fields: definition.fields,
+          id: other,
+          existingId: id,
+        );
+      }
+    }
+  }
+
+  /// Throws [UniqueConstraintException] when two documents have the same
+  /// values in the unique [definition], whose postings are all there.
+  ///
+  /// Every write has been checked against those postings since the last one
+  /// was added, so only documents that were equal then can be equal now. One
+  /// pass over the postings finds them next to each other; whether they still
+  /// are is then asked with writes held back.
+  Future<void> _verifyUnique(IndexDefinition definition) async {
+    final Uint8List head = IndexKeyCodec.entryHead(definition);
+    final Uint8List documentPrefix = utf8.encode('${definition.collection}:');
+
+    /// Of the documents [ids], which share an encoding, those that hold it.
+    Future<List<String>> check(List<String> ids) => _exclusive(() async {
+      final List<Uint8List> keys = <Uint8List>[
+        for (final String id in ids)
+          (BytesBuilder()
+                ..add(documentPrefix)
+                ..add(utf8.encode(id)))
+              .takeBytes(),
+      ];
+      final List<Uint8List?> stored = await _storage.getMany(keys);
+      final Map<ByteKey, List<(String, List<dynamic>)>> claims =
+          <ByteKey, List<(String, List<dynamic>)>>{};
+      final List<String> holders = <String>[];
+      for (int i = 0; i < ids.length; i++) {
+        final Uint8List? bytes = stored[i];
+        if (bytes == null) continue;
+        final (ByteKey, List<dynamic>)? claim = _claim(
+          definition,
+          _decodeLiveDocument(keys[i], bytes),
+        );
+        if (claim == null) continue;
+        final List<(String, List<dynamic>)> same = claims[claim.$1] ??=
+            <(String, List<dynamic>)>[];
+        _refuseEqual(definition, ids[i], claim.$2, same);
+        same.add((ids[i], claim.$2));
+        holders.add(ids[i]);
+      }
+      return holders;
+    });
+
+    Uint8List? current; // The encoded values of [ids].
+    List<String> ids = <String>[];
+    await for (final List<KeyValue> pairs in _storage.scanChunks(
+      startKey: head,
+      endKey: IndexKeyCodec.prefixUpperBound(head),
+    )) {
+      for (final KeyValue pair in pairs) {
+        final int end = IndexKeyCodec.endOfValues(
+          definition,
+          pair.key,
+          head.length,
+        );
+        if (end < 0) continue;
+        final Uint8List values = Uint8List.sublistView(pair.key, 0, end);
+        if (current == null || compareBytes(current, values) != 0) {
+          if (ids.length > 1) await check(ids);
+          current = values;
+          ids = <String>[];
+        }
+        ids.add(IndexValueCodec.decodeDocIdAt(pair.key, end));
+        if (ids.length >= _backfillBatchSize) ids = await check(ids);
+      }
+    }
+    if (ids.length > 1) await check(ids);
   }
 
   /// The values [document] holds in the unique [definition] and their
@@ -542,9 +630,8 @@ final class IndexManager {
   /// by the stale one the scan saw.
   Future<void> _backfill(
     IndexDefinition definition,
-    bool Function() proceed, {
-    required bool verify,
-  }) async {
+    bool Function() proceed,
+  ) async {
     final Uint8List start = utf8.encode('${definition.collection}:');
     final Uint8List? end = IndexKeyCodec.prefixUpperBound(start);
     List<Uint8List> keys = [];
@@ -552,8 +639,6 @@ final class IndexManager {
     Future<void> indexChunk(List<Uint8List> chunk) => _exclusive(() async {
       if (!proceed()) return;
       final List<WriteOp> batch = [];
-      final Map<String, Map<String, dynamic>?> changes =
-          <String, Map<String, dynamic>?>{};
       final List<Uint8List?> values = await _storage.getMany(chunk);
       for (int i = 0; i < chunk.length; i++) {
         final Uint8List key = chunk[i];
@@ -564,9 +649,6 @@ final class IndexManager {
         final String docId = decodeUtf8(
           Uint8List.sublistView(key, start.length),
         );
-        if (definition.unique && verify) {
-          changes[docId] = _decodeLiveDocument(key, stored);
-        }
         batch.add(
           WriteOp.put(
             IndexKeyCodec.entryKey(definition, [
@@ -577,7 +659,6 @@ final class IndexManager {
           ),
         );
       }
-      if (changes.isNotEmpty) await _checkUnique(definition, changes);
       if (batch.isNotEmpty) await _storage.writeBatch(batch);
     });
 

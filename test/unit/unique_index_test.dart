@@ -160,6 +160,81 @@ void main() {
         }
       });
 
+      test('documents that expired with the value are deleted', () async {
+        await db.createIndex('u', <String>['email'], unique: true);
+        for (int i = 0; i < 30; i++) {
+          await db.put('u:$i', user('x'), ttl: const Duration(milliseconds: 1));
+          await Future<void>.delayed(const Duration(milliseconds: 3));
+        }
+        // Each check would have had to load all of them otherwise.
+        expect(await db.purgeExpired(), lessThan(5));
+      });
+
+      test('equal documents among many are found wherever they are', () async {
+        for (final (int, int) pair in <(int, int)>[
+          (0, 1),
+          (7, 2900),
+          (2998, 2999),
+        ]) {
+          await db.putBatch(<String, Object?>{
+            for (int i = 0; i < 3000; i++)
+              'u:$i': user(i == pair.$2 ? pair.$1 : i),
+            // None of these takes a value.
+            for (int i = 0; i < 1200; i++) 'u:n$i': user(null),
+          });
+          await db.putBatch(<String, Object?>{
+            for (int i = 0; i < 1200; i++) 'u:e$i': user(5),
+          }, ttl: const Duration(milliseconds: 1));
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await expectLater(
+            db.createIndex('u', <String>['email'], unique: true),
+            throwsA(
+              isA<UniqueConstraintException>().having(
+                (UniqueConstraintException e) => <String>{e.id, e.existingId},
+                'documents',
+                <String>{'${pair.$1}', '${pair.$2}'},
+              ),
+            ),
+          );
+          expect(db.listIndexes(), isEmpty);
+        }
+        await db.delete('u:2999');
+        await db.createIndex('u', <String>['email'], unique: true);
+      });
+
+      test('equal documents far apart are found', () async {
+        await db.put('u:a', user('x'));
+        await db.put('u:z', user('x'));
+        // All of these come between the two, and do not count.
+        await db.putBatch(<String, Object?>{
+          for (int i = 0; i < 1200; i++) 'u:m$i': user('x'),
+        }, ttl: const Duration(milliseconds: 1));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await expectLater(
+          db.createIndex('u', <String>['email'], unique: true),
+          throwsA(isA<UniqueConstraintException>()),
+        );
+        await db.delete('u:z');
+        await db.createIndex('u', <String>['email'], unique: true);
+      });
+
+      test('a backup never has one that is not complete', () async {
+        await db.putBatch(<String, Object?>{
+          for (int i = 0; i < 4000; i++) 'u:$i': user(i == 3999 ? 0 : i),
+        });
+        final Future<Object?> creating = db
+            .createIndex('u', <String>['email'], unique: true)
+            .then<Object?>((_) => null, onError: (Object error) => error);
+        final Uint8List archive = await db.exportToBytes();
+        expect(await creating, isA<UniqueConstraintException>());
+        final ReaxDB copy = await ReaxDB.importFromBytes(
+          archive,
+          path: '${root.path}/copy',
+        );
+        expect(copy.listIndexes(), isEmpty);
+        await copy.put('u:0', user(0, 2));
+      });
+
       test('it survives reopening, a backup and a rekey', () async {
         await db.createIndex('u', <String>['email'], unique: true);
         await db.createIndex('u', <String>['age']);

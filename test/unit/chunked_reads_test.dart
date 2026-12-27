@@ -353,6 +353,46 @@ void main() {
     });
   }
 
+  test('a read cancelled at any moment keeps no table', () async {
+    final List<KeyRange> ranges = <KeyRange>[
+      (start: _b(_k(0)), end: _b(_k(1500))),
+      (start: _b(_k(1600)), end: _b(_k(1700))),
+    ];
+    for (int wait = -1; wait < 12; wait++) {
+      final Directory root = Directory(p.join(dir.path, 'engine$wait'));
+      final LsmStorageEngine engine = await LsmStorageEngine.open(
+        directory: root.path,
+      );
+      Future<void> fill(int from, int to) => engine.writeBatch(<WriteOp>[
+        for (int i = from; i < to; i++) WriteOp.put(_b(_k(i)), Uint8List(20)),
+      ]);
+      await fill(0, 2000);
+      await engine.compact();
+      await fill(0, 1000);
+      await engine.flush();
+      for (final Stream<List<KeyValue>> read in <Stream<List<KeyValue>>>[
+        engine.scanRangeChunks(ranges),
+        engine.scanChunks(),
+      ]) {
+        final StreamSubscription<List<KeyValue>> reading = read.listen((_) {});
+        for (int i = 0; i <= wait; i++) {
+          await null;
+        }
+        await reading.cancel();
+      }
+      await fill(0, 10);
+      await engine.compact();
+      final Directory tables = Directory(p.join(root.path, 'tables'));
+      int files() =>
+          tables.listSync().where((e) => e.path.endsWith('.sst')).length;
+      for (int i = 0; i < 100 && files() > 1; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(files(), engine.stats.sstableCount, reason: 'after $wait turns');
+      await engine.close();
+    }
+  });
+
   test('a write during a read of many never leaves an old value', () async {
     final ReaxDB db = await ReaxDB.open(path: p.join(dir.path, 'db'));
     final List<String> keys = <String>[for (int i = 0; i < 200; i++) 'k$i'];
