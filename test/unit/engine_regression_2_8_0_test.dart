@@ -1,4 +1,4 @@
-/// Regression tests for the storage defects fixed in 2.7.1.
+/// Regression tests for the storage defects fixed in 2.8.0.
 ///
 /// Each one fails on 2.7.0 and passes now. "Kill" means copying the files
 /// of a live database, which is what the next process would find.

@@ -63,7 +63,7 @@ class _Workload {
   final Random _random;
   final bool _watches;
 
-  /// Runs with expiry leave out `query.update`: 2.7.1 made it keep the
+  /// Runs with expiry leave out `query.update`: 2.8.0 made it keep the
   /// expiry, which 2.7.0 lost.
   final bool _expires;
 

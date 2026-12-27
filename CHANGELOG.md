@@ -5,10 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.7.1] - 2026-12-27
+## [2.8.0] - 2026-12-27
 
-The result of a full review of the package. Nothing in the API or the file
-format changes. Updating is recommended for everyone, above all if you use
+The result of a full review of the package. Your code and your files keep
+working as they are. Updating is recommended for everyone, above all if you use
 indexes, `background: true` or `rekey`.
 
 **If you use indexes**, read this once: documents written by an earlier

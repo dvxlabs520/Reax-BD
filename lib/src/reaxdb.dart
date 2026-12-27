@@ -1114,7 +1114,7 @@ final class ReaxDB {
   /// Rejects a new key that UTF-8 cannot hold: every lone half of a
   /// surrogate pair is stored as U+FFFD, so two such keys would silently
   /// overwrite each other. Reads and deletes still accept them, for entries
-  /// written before 2.7.1.
+  /// written before 2.8.0.
   static void _checkWritable(String key) {
     if (hasLoneSurrogate(key)) {
       throw InvalidKeyException(
