@@ -38,7 +38,17 @@ class ConsoleController extends ValueNotifier<List<ConsoleLine>> {
   /// Creates an empty console.
   ConsoleController() : super(const <ConsoleLine>[]);
 
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   void _add(String text, LogTone tone) {
+    // An action goes on for a moment after its page is left.
+    if (_disposed) return;
     value = <ConsoleLine>[...value, ConsoleLine(text, tone)];
   }
 

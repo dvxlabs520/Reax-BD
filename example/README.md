@@ -53,10 +53,10 @@ callback rewriting the stored documents.
   actually survives, and the screen says so.
 - **Speed.** Run it with `flutter run --release`. A debug build is several
   times slower, and says so on the screen.
-- **Encryption.** The demo databases are not encrypted, so the app starts
-  quickly. The backup screen shows real encryption: it restores an archive
-  into a database opened with `EncryptionConfig.aes256`, using a freshly
-  generated 256-bit key. ReaxDB never derives a key from a database name;
+- **Encryption.** Most demo databases are not encrypted, so the app starts
+  quickly. Two screens use `EncryptionConfig.aes256`: the background engine,
+  to give it heavy work, and the backup, which restores an archive into an
+  encrypted database with a freshly generated 256-bit key. ReaxDB never derives a key from a database name;
   encryption always takes real key material through an `EncryptionConfig`.
 
 ## Tests

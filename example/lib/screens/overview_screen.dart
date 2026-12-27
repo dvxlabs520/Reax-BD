@@ -49,6 +49,8 @@ class _OverviewBody extends StatefulWidget {
 }
 
 class _OverviewBodyState extends State<_OverviewBody> {
+  static const String _migration = 'overview_migration';
+
   final ConsoleController _console = ConsoleController();
 
   DatabaseInfo? _info;
@@ -58,7 +60,7 @@ class _OverviewBodyState extends State<_OverviewBody> {
   @override
   void initState() {
     super.initState();
-    _refresh();
+    untilClosed(_refresh);
   }
 
   @override
@@ -76,7 +78,7 @@ class _OverviewBodyState extends State<_OverviewBody> {
         '$label failed: ${error.runtimeType} — ${error.message}',
       );
     } finally {
-      await _refresh();
+      await untilClosed(_refresh);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -135,47 +137,52 @@ class _OverviewBodyState extends State<_OverviewBody> {
 
   /// Creates a scratch database at schema version 1, then reopens it at
   /// version 2 so [ReaxDB.open]'s `onUpgrade` callback actually runs.
-  Future<void> _migrate() => _run('Migration', () async {
-    const String name = 'overview_migration';
-    _console.section('Schema migration');
-    await DatabaseService.delete(name);
+  Future<void> _migrate() => _run(
+    'Migration',
+    () => DatabaseService.alone(_migration, () async {
+      const String name = _migration;
+      _console.section('Schema migration');
+      await DatabaseService.delete(name);
 
-    final ReaxDB v1 = await DatabaseService.open(name);
-    await v1.put('profile:1', <String, dynamic>{
-      'name': 'Ada',
-      'city': 'London',
-    });
-    _console.info('Created a database at schema version ${v1.schemaVersion}.');
-    await v1.close();
+      final ReaxDB v1 = await DatabaseService.open(name);
+      await v1.put('profile:1', <String, dynamic>{
+        'name': 'Ada',
+        'city': 'London',
+      });
+      _console.info(
+        'Created a database at schema version ${v1.schemaVersion}.',
+      );
+      await v1.close();
 
-    int migrated = 0;
-    final ReaxDB v2 = await DatabaseService.open(
-      name,
-      schemaVersion: 2,
-      onUpgrade: (int from, int to, ReaxDB db) async {
-        _console.info('onUpgrade($from -> $to) running.');
-        await for (final ReaxEntry<Map<String, dynamic>> entry
-            in db.scanPrefix<Map<String, dynamic>>('profile:')) {
-          await db.put(entry.key, <String, dynamic>{
-            ...entry.value,
-            'displayName': entry.value['name'],
-            'schema': to,
-          });
-          migrated++;
-        }
-      },
-    );
-    final Map<String, dynamic>? profile = await v2.get<Map<String, dynamic>>(
-      'profile:1',
-    );
-    _console.success(
-      'Migrated $migrated document(s); the database now reports schema '
-      'version ${v2.schemaVersion}.',
-    );
-    _console.info('profile:1 is now $profile');
-    await v2.close();
-    await DatabaseService.delete(name);
-  });
+      int migrated = 0;
+      final ReaxDB v2 = await DatabaseService.open(
+        name,
+        schemaVersion: 2,
+        onUpgrade: (int from, int to, ReaxDB db) async {
+          _console.info('onUpgrade($from -> $to) running.');
+          await for (final ReaxEntry<Map<String, dynamic>> entry
+              in db.scanPrefix<Map<String, dynamic>>('profile:')) {
+            await db.put(entry.key, <String, dynamic>{
+              ...entry.value,
+              'displayName': entry.value['name'],
+              'schema': to,
+            });
+            migrated++;
+          }
+        },
+      );
+      final Map<String, dynamic>? profile = await v2.get<Map<String, dynamic>>(
+        'profile:1',
+      );
+      _console.success(
+        'Migrated $migrated document(s); the database now reports schema '
+        'version ${v2.schemaVersion}.',
+      );
+      _console.info('profile:1 is now $profile');
+      await v2.close();
+      await DatabaseService.delete(name);
+    }),
+  );
 
   static String _bytes(int value) {
     if (value < 1024) return '$value B';

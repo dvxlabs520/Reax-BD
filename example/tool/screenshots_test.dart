@@ -11,13 +11,15 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show ByteData;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reaxdb_dart/reaxdb_dart.dart';
 import 'package:reaxdb_example/main.dart';
 import 'package:reaxdb_example/services/database_service.dart';
 import 'package:reaxdb_example/services/database_turn.dart';
+
+import '../test/support.dart' show loadFonts;
 
 const Size phone = Size(390, 844);
 const Size desktop = Size(1280, 800);
@@ -30,31 +32,6 @@ Future<void> settle(WidgetTester tester, [int rounds = 60]) async {
       () => Future<void>.delayed(const Duration(milliseconds: 1)),
     );
   }
-}
-
-Future<void> loadFonts() async {
-  // Next to the Dart SDK that runs this, in the Flutter one.
-  String folder = File(Platform.resolvedExecutable).parent.path;
-  while (!Directory('$folder/bin/cache/artifacts/material_fonts')
-      .existsSync()) {
-    final String parent = Directory(folder).parent.path;
-    if (parent == folder) throw StateError('Flutter fonts not found');
-    folder = parent;
-  }
-  folder = '$folder/bin/cache/artifacts/material_fonts';
-  Future<ByteData> read(String path) async =>
-      ByteData.sublistView(await File(path).readAsBytes());
-  await (FontLoader('Roboto')
-        ..addFont(read('$folder/Roboto-Regular.ttf'))
-        ..addFont(read('$folder/Roboto-Medium.ttf'))
-        ..addFont(read('$folder/Roboto-Bold.ttf')))
-      .load();
-  await (FontLoader(
-    'MaterialIcons',
-  )..addFont(read('$folder/MaterialIcons-Regular.otf'))).load();
-  await (FontLoader(
-    'RobotoMono',
-  )..addFont(read('assets/fonts/RobotoMono-Regular.ttf'))).load();
 }
 
 void main() {
@@ -130,7 +107,7 @@ void main() {
   Future<void> open(WidgetTester tester, String title) async {
     await tester.dragUntilVisible(
       find.text(title),
-      find.byType(ListView),
+      find.byType(SingleChildScrollView).first,
       const Offset(0, -150),
     );
     await settle(tester, 20);
