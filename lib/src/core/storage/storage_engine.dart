@@ -71,6 +71,9 @@ final class StorageStats {
   final int lastSequenceNumber;
 }
 
+/// Most entries of a memtable that a scan gives in one list.
+const int memtableChunkEntries = 256;
+
 /// Durable ordered key/value storage.
 ///
 /// All methods throw `DatabaseClosedException` after [close]. Keys and values
@@ -111,6 +114,27 @@ abstract interface class StorageEngine {
   /// when the stream starts being listened to. An entry moved from one range
   /// to another meanwhile is therefore never missed.
   Stream<KeyValue> scanRanges(List<KeyRange> ranges);
+
+  /// [scan] in lists of entries, none of them empty: a stream event for
+  /// every entry costs more than reading it.
+  Stream<List<KeyValue>> scanChunks({
+    Uint8List? startKey,
+    Uint8List? endKey,
+    int? limit,
+    bool reverse = false,
+  });
+
+  /// [scanRanges] in lists of entries, none of them empty. One list never
+  /// has entries of two ranges. [limitHint], the number of entries the
+  /// caller expects to need, only sizes the first reads.
+  Stream<List<KeyValue>> scanRangeChunks(
+    List<KeyRange> ranges, {
+    int? limitHint,
+  });
+
+  /// [get] of every one of [keys], in their order, all as of the same
+  /// moment.
+  Future<List<Uint8List?>> getMany(List<Uint8List> keys);
 
   /// Persists the active memtable to disk and checkpoints the WAL.
   Future<void> flush();

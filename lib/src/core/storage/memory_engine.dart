@@ -86,44 +86,86 @@ final class MemoryEngine implements DatabaseEngine {
   }
 
   @override
+  Future<List<Uint8List?>> getMany(List<Uint8List> keys) async {
+    _ensureOpen();
+    return <Uint8List?>[
+      for (final Uint8List key in keys) table.lookup(key)?.value,
+    ];
+  }
+
+  @override
   Stream<KeyValue> scan({
+    Uint8List? startKey,
+    Uint8List? endKey,
+    int? limit,
+    bool reverse = false,
+  }) => scanChunks(
+    startKey: startKey,
+    endKey: endKey,
+    limit: limit,
+    reverse: reverse,
+  ).expand((List<KeyValue> entries) => entries);
+
+  @override
+  Stream<KeyValue> scanRanges(List<KeyRange> ranges) =>
+      scanRangeChunks(ranges).expand((List<KeyValue> entries) => entries);
+
+  @override
+  Stream<List<KeyValue>> scanChunks({
     Uint8List? startKey,
     Uint8List? endKey,
     int? limit,
     bool reverse = false,
   }) {
     _ensureOpen();
-    if (limit != null && limit <= 0) return const Stream<KeyValue>.empty();
+    if (limit != null && limit <= 0) {
+      return const Stream<List<KeyValue>>.empty();
+    }
     return _read(<MemTableCursor>[
       table.openCursor(
         startKey == null ? null : ByteKey(startKey),
         endKey == null ? null : ByteKey(endKey),
         reverse: reverse,
       ),
-    ], limit);
+    ], limit: limit);
   }
 
   @override
-  Stream<KeyValue> scanRanges(List<KeyRange> ranges) async* {
+  Stream<List<KeyValue>> scanRangeChunks(
+    List<KeyRange> ranges, {
+    int? limitHint,
+  }) async* {
     _ensureOpen();
     yield* _read(<MemTableCursor>[
       for (final KeyRange range in ranges)
         table.openCursor(ByteKey(range.start), ByteKey(range.end)),
-    ], null);
+    ], first: limitHint);
   }
 
-  static Stream<KeyValue> _read(
-    List<MemTableCursor> cursors,
+  /// The entries of [cursors], one after the other and never in the same
+  /// list, up to [limit]. The first list has at most [first].
+  static Stream<List<KeyValue>> _read(
+    List<MemTableCursor> cursors, {
     int? limit,
-  ) async* {
-    int yielded = 0;
+    int? first,
+  }) async* {
+    int left = limit ?? -1;
+    int size = first != null && first > 0 && first < memtableChunkEntries
+        ? first
+        : memtableChunkEntries;
     try {
       for (final MemTableCursor cursor in cursors) {
         while (true) {
-          final MapEntry<ByteKey, MemTableValue>? entry = cursor.next();
-          if (entry == null) break;
-          yield KeyValue(entry.key.bytes, entry.value.value!);
-          if (limit != null && ++yielded >= limit) return;
+          final List<KeyValue> entries = <KeyValue>[];
+          while (entries.length < size && left != 0) {
+            final MapEntry<ByteKey, MemTableValue>? entry = cursor.next();
+            if (entry == null) break;
+            entries.add(KeyValue(entry.key.bytes, entry.value.value!));
+            left--;
+          }
+          if (entries.isEmpty) break;
+          yield entries;
+          size = memtableChunkEntries;
         }
       }
     } finally {

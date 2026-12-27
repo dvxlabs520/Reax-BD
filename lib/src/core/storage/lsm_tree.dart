@@ -47,6 +47,26 @@ final class _TableHandle {
   int refs = 0;
 }
 
+/// Where a merge is in one of its sources.
+final class _Head {
+  _Head(this.source);
+
+  final StreamIterator<List<SSTableEntry>> source;
+
+  List<SSTableEntry> entries = const <SSTableEntry>[];
+  int at = 0;
+
+  SSTableEntry get current => entries[at];
+
+  /// Takes the next list of the source, or returns false at its end.
+  Future<bool> refill() async {
+    if (!await source.moveNext()) return false;
+    entries = source.current;
+    at = 0;
+    return true;
+  }
+}
+
 /// A set of tables kept readable by [LsmTree.snapshot].
 final class TableSnapshot {
   TableSnapshot._(this._version);
@@ -414,6 +434,50 @@ final class LsmTree {
     }
   }
 
+  /// [get] of every one of [keys], in their order, all from the same set of
+  /// tables. [skip] tells the indexes that need no lookup.
+  Future<List<SSTableEntry?>> getMany(
+    List<Uint8List> keys, {
+    bool Function(int index)? skip,
+  }) async {
+    _ensureOpen();
+    final found = List<SSTableEntry?>.filled(keys.length, null);
+    var wanted = <int>[
+      for (var i = 0; i < keys.length; i++)
+        if (skip == null || !skip(i)) i,
+    ]..sort((a, b) => ByteKey.compareBytes(keys[a], keys[b]));
+    if (wanted.isEmpty) return found;
+    final v = _pin();
+    try {
+      final levels = v.levels;
+      // Newest version first, as in [get].
+      final tables = <SSTable>[
+        if (levels.isNotEmpty)
+          for (final h in levels[0].reversed) h.table,
+        for (final level in levels.skip(1))
+          for (final h in level) h.table,
+      ];
+      for (final table in tables) {
+        final missing = wanted.length;
+        var hits = 0;
+        await table.getMany(keys, wanted, (int index, SSTableEntry entry) {
+          found[index] = entry;
+          hits++;
+        });
+        if (hits == missing) break;
+        if (hits > 0) {
+          wanted = <int>[
+            for (final index in wanted)
+              if (found[index] == null) index,
+          ];
+        }
+      }
+      return found;
+    } finally {
+      _unpin(v);
+    }
+  }
+
   /// The table of a non-overlapping level whose key range contains [key].
   static _TableHandle? _tableCovering(List<_TableHandle> level, Uint8List key) {
     // First table whose maxKey >= key.
@@ -434,7 +498,8 @@ final class LsmTree {
 
   /// Merged, ordered iteration across every level.
   ///
-  /// Yields at most one entry per key (newest wins) and includes tombstones
+  /// Yields lists of entries, none of them empty, with at most one entry per
+  /// key (newest wins), and includes tombstones
   /// so the caller can mask memtable-shadowed and deleted keys. [startKey]
   /// inclusive, [endKey] exclusive, [reverse] flips direction. The tables
   /// are captured now and kept alive until the stream finishes or its
@@ -442,7 +507,7 @@ final class LsmTree {
   /// them until [close]). [limitHint] sizes the first read of each table
   /// for scans that will stop early. With [of] the tables of that snapshot
   /// are read instead of the current ones.
-  Stream<SSTableEntry> scan({
+  Stream<List<SSTableEntry>> scan({
     Uint8List? startKey,
     Uint8List? endKey,
     bool reverse = false,
@@ -455,14 +520,14 @@ final class LsmTree {
     bool overlaps(SSTable t) =>
         (startKey == null || ByteKey.compareBytes(t.maxKey, startKey) >= 0) &&
         (endKey == null || ByteKey.compareBytes(t.minKey, endKey) < 0);
-    Stream<SSTableEntry> rangeOf(SSTable t) => t.range(
+    Stream<List<SSTableEntry>> rangeOf(SSTable t) => t.rangeChunks(
       startKey: startKey,
       endKey: endKey,
       reverse: reverse,
       limitHint: limitHint,
     );
 
-    final sources = <Stream<SSTableEntry>>[];
+    final sources = <Stream<List<SSTableEntry>>>[];
     // Lower source index = higher priority (newer data).
     final levels = v.levels;
     if (levels.isNotEmpty) {
@@ -478,7 +543,7 @@ final class LsmTree {
       ];
       if (tables.isNotEmpty) sources.add(_concat(tables, rangeOf));
     }
-    return _pinned(mergeEntryStreams(sources, reverse: reverse), v);
+    return _pinned(mergeChunks(sources, reverse: reverse), v);
   }
 
   /// Calls [visit] with every entry of every table, OLDEST data first: the
@@ -509,7 +574,10 @@ final class LsmTree {
     }
   }
 
-  Stream<SSTableEntry> _pinned(Stream<SSTableEntry> s, _Version v) async* {
+  Stream<List<SSTableEntry>> _pinned(
+    Stream<List<SSTableEntry>> s,
+    _Version v,
+  ) async* {
     try {
       yield* s;
     } finally {
@@ -517,56 +585,71 @@ final class LsmTree {
     }
   }
 
-  static Stream<SSTableEntry> _concat(
+  static Stream<List<SSTableEntry>> _concat(
     List<SSTable> tables,
-    Stream<SSTableEntry> Function(SSTable) rangeOf,
+    Stream<List<SSTableEntry>> Function(SSTable) rangeOf,
   ) async* {
     for (final t in tables) {
       yield* rangeOf(t);
     }
   }
 
-  /// K-way merge of ordered entry streams.
+  /// K-way merge of streams of ordered lists of entries.
   ///
   /// Earlier streams in [sources] take priority when keys collide (their
   /// entry wins and later streams' duplicates are skipped). Streams must be
-  /// ordered ascending, or descending when [reverse] is true.
-  static Stream<SSTableEntry> mergeEntryStreams(
-    List<Stream<SSTableEntry>> sources, {
+  /// ordered ascending, or descending when [reverse] is true, and none of
+  /// their lists may be empty.
+  static Stream<List<SSTableEntry>> mergeChunks(
+    List<Stream<List<SSTableEntry>>> sources, {
     bool reverse = false,
   }) async* {
-    final iterators = [for (final s in sources) StreamIterator(s)];
-    final current = List<SSTableEntry?>.filled(iterators.length, null);
+    final heads = [for (final s in sources) _Head(StreamIterator(s))];
     try {
-      for (var i = 0; i < iterators.length; i++) {
-        if (await iterators[i].moveNext()) current[i] = iterators[i].current;
-      }
       while (true) {
-        Uint8List? best;
-        for (final e in current) {
-          if (e == null) continue;
-          if (best == null) {
-            best = e.key;
-            continue;
+        // A source whose entries ran out gives its next ones, or leaves.
+        for (var i = 0; i < heads.length;) {
+          final head = heads[i];
+          if (head.at < head.entries.length || await head.refill()) {
+            i++;
+          } else {
+            heads.removeAt(i);
           }
-          final cmp = ByteKey.compareBytes(e.key, best);
-          if (reverse ? cmp > 0 : cmp < 0) best = e.key;
         }
-        if (best == null) return;
-        SSTableEntry? winner;
-        for (var i = 0; i < current.length; i++) {
-          final e = current[i];
-          if (e == null || ByteKey.compareBytes(e.key, best) != 0) continue;
-          winner ??= e; // First (highest-priority) source wins.
-          current[i] = await iterators[i].moveNext()
-              ? iterators[i].current
-              : null;
+        if (heads.isEmpty) return;
+        if (heads.length == 1) {
+          final head = heads.single;
+          do {
+            yield head.at == 0 ? head.entries : head.entries.sublist(head.at);
+          } while (await head.refill());
+          return;
         }
-        yield winner!;
+        // Every source has its next entry at hand: merge until one has not.
+        final merged = <SSTableEntry>[];
+        var ranOut = false;
+        while (!ranOut) {
+          var best = heads[0].current;
+          for (var i = 1; i < heads.length; i++) {
+            final entry = heads[i].current;
+            final order = ByteKey.compareBytes(entry.key, best.key);
+            // On a tie the first source, the newest, keeps its place.
+            if (reverse ? order > 0 : order < 0) best = entry;
+          }
+          for (final head in heads) {
+            final entry = head.current;
+            if (!identical(entry, best) &&
+                ByteKey.compareBytes(entry.key, best.key) != 0) {
+              continue;
+            }
+            if (++head.at == head.entries.length) ranOut = true;
+          }
+          merged.add(best);
+        }
+        yield merged;
       }
     } finally {
-      for (final it in iterators) {
-        await it.cancel();
+      for (final head in heads) {
+        await head.source.cancel();
       }
     }
   }
@@ -656,9 +739,9 @@ final class LsmTree {
       ];
 
       // Newest first: L0 newest table has priority, then older, then target.
-      final sources = <Stream<SSTableEntry>>[
-        for (final h in sourceTables.reversed) h.table.scanAll(),
-        for (final h in overlapping) h.table.scanAll(),
+      final sources = <Stream<List<SSTableEntry>>>[
+        for (final h in sourceTables.reversed) h.table.rangeChunks(),
+        for (final h in overlapping) h.table.rangeChunks(),
       ];
       // A tombstone is only needed while a deeper level may still hold the
       // key it deletes.
@@ -690,11 +773,13 @@ final class LsmTree {
         pendingBytes = 0;
       }
 
-      await for (final e in mergeEntryStreams(sources)) {
-        if (dropTombstones && e.isTombstone) continue;
-        pending.add(e);
-        pendingBytes += e.key.length + (e.value?.length ?? 0) + 32;
-        if (pendingBytes >= targetTableBytes) await flushPending();
+      await for (final entries in mergeChunks(sources)) {
+        for (final e in entries) {
+          if (dropTombstones && e.isTombstone) continue;
+          pending.add(e);
+          pendingBytes += e.key.length + (e.value?.length ?? 0) + 32;
+          if (pendingBytes >= targetTableBytes) await flushPending();
+        }
       }
       await flushPending();
 

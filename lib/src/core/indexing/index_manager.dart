@@ -469,18 +469,19 @@ final class IndexManager {
   /// least one. They are used when no index serves [conditions] and one
   /// serves each of the alternatives.
   ///
-  /// With [stopsEarly] a chunk also ends where the ids of one `whereIn` value
-  /// or one alternative do, so a query that needs a few matches does not load
-  /// the documents of many values first.
+  /// [expected] is how many matches a query that then stops needs. The first
+  /// chunks are made for that many, and a chunk also ends where the ids of one
+  /// `whereIn` value or one alternative do, so that the query does not load
+  /// many documents for a few matches.
   Stream<List<String>>? candidateIdChunks(
     String collection,
     List<QueryCondition> conditions, {
     List<List<QueryFilter>> anyOf = const <List<QueryFilter>>[],
     int chunkSize = 256,
-    bool stopsEarly = false,
+    int? expected,
   }) {
     final List<_IndexPlan>? plans = _plans(collection, conditions, anyOf);
-    return plans == null ? null : _execute(plans, chunkSize, stopsEarly);
+    return plans == null ? null : _execute(plans, chunkSize, expected);
   }
 
   /// The index scans that between them reach every document that satisfies
@@ -554,8 +555,10 @@ final class IndexManager {
       final List<WriteOp> batch = [];
       final Map<String, Map<String, dynamic>?> changes =
           <String, Map<String, dynamic>?>{};
-      for (final Uint8List key in chunk) {
-        final Uint8List? stored = await _storage.get(key);
+      final List<Uint8List?> values = await _storage.getMany(chunk);
+      for (int i = 0; i < chunk.length; i++) {
+        final Uint8List key = chunk[i];
+        final Uint8List? stored = values[i];
         if (stored == null) continue;
         final Map<String, dynamic>? document = _decodeDocument(key, stored);
         if (document == null) continue;
@@ -579,14 +582,16 @@ final class IndexManager {
       if (batch.isNotEmpty) await _storage.writeBatch(batch);
     });
 
-    await for (final KeyValue pair in _storage.scan(
+    await for (final List<KeyValue> pairs in _storage.scanChunks(
       startKey: start,
       endKey: end,
     )) {
-      keys.add(pair.key);
-      if (keys.length >= _backfillBatchSize) {
-        await indexChunk(keys);
-        keys = [];
+      for (final KeyValue pair in pairs) {
+        keys.add(pair.key);
+        if (keys.length >= _backfillBatchSize) {
+          await indexChunk(keys);
+          keys = [];
+        }
       }
     }
     if (keys.isNotEmpty) await indexChunk(keys);
@@ -693,7 +698,7 @@ final class IndexManager {
   Stream<List<String>> _execute(
     List<_IndexPlan> plans,
     int chunkSize,
-    bool stopsEarly,
+    int? expected,
   ) async* {
     final List<KeyRange> ranges = <KeyRange>[];
     final List<IndexDefinition> definitions = <IndexDefinition>[];
@@ -704,31 +709,47 @@ final class IndexManager {
       }
     }
 
+    int size = expected == null
+        ? chunkSize
+        : expected.clamp(1, chunkSize).toInt();
     // One snapshot for all the ranges: a document that moves from one to
     // another meanwhile is found in the one it was in. The postings come in
     // the order of the ranges, so the range of each one is known.
     final Set<String> seen = <String>{};
     List<String> chunk = <String>[];
-    int range = 0;
-    await for (final KeyValue pair in _storage.scanRanges(ranges)) {
-      if (!_isIn(ranges[range], pair.key)) {
-        while (!_isIn(ranges[range], pair.key)) {
-          range++;
-        }
-        if (stopsEarly && chunk.isNotEmpty) {
+    int range = -1;
+    int headLength = 0;
+    await for (final List<KeyValue> postings in _storage.scanRangeChunks(
+      ranges,
+      limitHint: expected,
+    )) {
+      // All the postings of one list are in the same range.
+      final int before = range;
+      if (range < 0) range = 0;
+      while (!_isIn(ranges[range], postings.first.key)) {
+        range++;
+      }
+      final IndexDefinition definition = definitions[range];
+      if (range != before) {
+        headLength = IndexKeyCodec.entryHead(definition).length;
+        if (expected != null && chunk.isNotEmpty) {
           yield chunk;
           chunk = <String>[];
         }
       }
-      final String id = IndexKeyCodec.docIdFromEntryKey(
-        definitions[range],
-        pair.key,
-      );
-      if (!seen.add(id)) continue;
-      chunk.add(id);
-      if (chunk.length >= chunkSize) {
-        yield chunk;
-        chunk = <String>[];
+      for (final KeyValue pair in postings) {
+        final String id = IndexKeyCodec.docIdFromEntryKey(
+          definition,
+          pair.key,
+          headLength: headLength,
+        );
+        if (!seen.add(id)) continue;
+        chunk.add(id);
+        if (chunk.length >= size) {
+          yield chunk;
+          chunk = <String>[];
+          size = (size * 4).clamp(1, chunkSize).toInt();
+        }
       }
     }
     if (chunk.isNotEmpty) yield chunk;

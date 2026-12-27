@@ -3,7 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show Random;
+import 'dart:math' show Random, min;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -1008,18 +1008,64 @@ final class ReaxDB {
     return record == null ? null : _cast<T>(key, record.value);
   }
 
-  /// [get] for the query layer, which also needs the expiry. Not for a
-  /// database that keeps every value in memory.
-  Future<StoredRecord?> _getRecord(String key) async {
-    _ensureOpen();
+  /// [get] of every one of [keys], none of them twice, with their expiry.
+  /// Not for a database that keeps every value in memory.
+  Future<List<StoredRecord?>> _getRecords(List<String> keys) async {
     final DateTime now = DateTime.now();
-    final Uint8List? cached = _cache.get(key);
-    if (cached != null) {
-      final StoredRecord record = RecordEnvelope.decode(cached);
-      if (!record.isExpiredAt(now)) return record;
-      _cache.remove(key);
+    final List<StoredRecord?> records = List<StoredRecord?>.filled(
+      keys.length,
+      null,
+    );
+    // The indexes of the keys that are not in the cache.
+    final List<int> missing = <int>[];
+    final List<Uint8List> missingBytes = <Uint8List>[];
+    for (int i = 0; i < keys.length; i++) {
+      final Uint8List? cached = _cache.get(keys[i]);
+      if (cached != null) {
+        final StoredRecord record = RecordEnvelope.decode(cached);
+        if (!record.isExpiredAt(now)) {
+          records[i] = record;
+          continue;
+        }
+        _cache.remove(keys[i]);
+      }
+      missing.add(i);
+      missingBytes.add(encodeKey(keys[i]));
     }
-    return _readStored(key, encodeKey(key), now);
+    if (missing.isEmpty) return records;
+
+    final List<String> expired = <String>[];
+    // As in [_readStored], a write during the read keeps it off the cache.
+    for (final int i in missing) {
+      _beginRead(keys[i]);
+    }
+    try {
+      final List<Uint8List?> stored = await _guardIo(
+        _path,
+        () => _storage.getMany(missingBytes),
+      );
+      for (int j = 0; j < missing.length; j++) {
+        final Uint8List? bytes = stored[j];
+        if (bytes == null) continue;
+        final String key = keys[missing[j]];
+        final Uint8List envelope = _toEnvelope(bytes, missingBytes[j]);
+        final StoredRecord record = RecordEnvelope.decode(envelope);
+        if (record.isExpiredAt(now)) {
+          expired.add(key);
+          continue;
+        }
+        if (!_dirtyReads.contains(key)) {
+          _cache.put(key, envelope, expiresAt: record.expiresAt);
+        }
+        records[missing[j]] = record;
+      }
+      if (expired.isNotEmpty) await _reclaimExpired(expired);
+    } finally {
+      for (final int i in missing) {
+        _endRead(keys[i]);
+      }
+    }
+    return records;
   }
 
   /// Reads [key] from storage and fills the cache.
@@ -1031,7 +1077,7 @@ final class ReaxDB {
     // A write that lands while this read is in flight marks the key dirty,
     // and a dirty read never fills the cache: otherwise an older value read
     // here could overwrite the newer one the write just cached.
-    _pendingReads[key] = (_pendingReads[key] ?? 0) + 1;
+    _beginRead(key);
     try {
       final Uint8List? stored = await _guardIo(
         _path,
@@ -1050,13 +1096,20 @@ final class ReaxDB {
       }
       return record;
     } finally {
-      final int remaining = _pendingReads[key]! - 1;
-      if (remaining == 0) {
-        _pendingReads.remove(key);
-        _dirtyReads.remove(key);
-      } else {
-        _pendingReads[key] = remaining;
-      }
+      _endRead(key);
+    }
+  }
+
+  void _beginRead(String key) =>
+      _pendingReads[key] = (_pendingReads[key] ?? 0) + 1;
+
+  void _endRead(String key) {
+    final int remaining = _pendingReads[key]! - 1;
+    if (remaining == 0) {
+      _pendingReads.remove(key);
+      _dirtyReads.remove(key);
+    } else {
+      _pendingReads[key] = remaining;
     }
   }
 
@@ -1113,11 +1166,27 @@ final class ReaxDB {
   Future<Map<String, T?>> getBatch<T>(List<String> keys) async {
     _ensureOpen();
     final Map<String, T?> out = <String, T?>{};
-    for (final String key in keys) {
-      out[key] = await get<T>(key);
+    if (_memory != null) {
+      for (final String key in keys) {
+        out[key] = await get<T>(key);
+      }
+      return out;
+    }
+    final List<String> unique = keys.toSet().toList();
+    for (int from = 0; from < unique.length; from += _getBatchSize) {
+      final List<String> some = unique.sublist(
+        from,
+        min(from + _getBatchSize, unique.length),
+      );
+      final List<StoredRecord?> records = await _getRecords(some);
+      for (int i = 0; i < some.length; i++) {
+        out[some[i]] = _cast<T>(some[i], records[i]?.value);
+      }
     }
     return out;
   }
+
+  static const int _getBatchSize = 256;
 
   /// Whether a live (non-expired) entry exists for [key].
   Future<bool> exists(String key) async {
@@ -1245,16 +1314,18 @@ final class ReaxDB {
       }
       return;
     }
-    await for (final KeyValue pair in _guardIoStream(
+    await for (final List<KeyValue> pairs in _guardIoStream(
       _path,
-      _storage.scan(startKey: start, endKey: end, reverse: reverse),
+      _storage.scanChunks(startKey: start, endKey: end, reverse: reverse),
     )) {
-      if (RecordEnvelope.isExpired(_toEnvelope(pair.value, pair.key), now)) {
-        continue;
+      for (final KeyValue pair in pairs) {
+        if (RecordEnvelope.isExpired(_toEnvelope(pair.value, pair.key), now)) {
+          continue;
+        }
+        if (limit != null && yielded >= limit) return;
+        yielded++;
+        yield decodeUtf8(pair.key);
       }
-      if (limit != null && yielded >= limit) return;
-      yielded++;
-      yield decodeUtf8(pair.key);
     }
   }
 
@@ -1306,21 +1377,23 @@ final class ReaxDB {
   ) async* {
     final DateTime now = DateTime.now();
     int yielded = 0;
-    await for (final KeyValue pair in _guardIoStream(
+    await for (final List<KeyValue> pairs in _guardIoStream(
       _path,
-      _storage.scan(startKey: start, endKey: end, reverse: reverse),
+      _storage.scanChunks(startKey: start, endKey: end, reverse: reverse),
     )) {
-      final Uint8List envelope = _toEnvelope(pair.value, pair.key);
-      final StoredRecord record = RecordEnvelope.decode(envelope);
-      if (record.isExpiredAt(now)) continue;
-      if (limit != null && yielded >= limit) return;
-      yielded++;
-      final String key = decodeUtf8(pair.key);
-      yield ReaxEntry<T>(
-        key: key,
-        value: _castEntry<T>(key, record.value),
-        expiresAt: record.expiresAt,
-      );
+      for (final KeyValue pair in pairs) {
+        final Uint8List envelope = _toEnvelope(pair.value, pair.key);
+        final StoredRecord record = RecordEnvelope.decode(envelope);
+        if (record.isExpiredAt(now)) continue;
+        if (limit != null && yielded >= limit) return;
+        yielded++;
+        final String key = decodeUtf8(pair.key);
+        yield ReaxEntry<T>(
+          key: key,
+          value: _castEntry<T>(key, record.value),
+          expiresAt: record.expiresAt,
+        );
+      }
     }
   }
 
@@ -2734,36 +2807,82 @@ final class _FacadeDocumentStore implements DocumentStore {
   }
 
   @override
-  Stream<DocumentRecord> scanDocuments(String collection) async* {
+  Stream<List<DocumentRecord>> scanDocuments(String collection) async* {
     final List<DocumentRecord> now = <DocumentRecord>[];
     if (visitDocumentsNow(collection, (DocumentRecord record) {
       now.add(record);
       return true;
     })) {
-      yield* Stream<DocumentRecord>.fromIterable(now);
+      yield now;
       return;
     }
-    await for (final ReaxEntry<Object?> entry in _db.scanPrefix<Object?>(
-      '$collection:',
+    final DateTime start = DateTime.now();
+    await for (final (List<KeyValue> pairs, int prefixLength) in _stored(
+      collection,
     )) {
-      final Object? value = entry.value;
-      if (value is Map<String, dynamic>) {
-        yield DocumentRecord(
-          entry.key.substring(collection.length + 1),
-          value,
-          expiresAt: entry.expiresAt,
+      final List<DocumentRecord> records = <DocumentRecord>[];
+      for (final KeyValue pair in pairs) {
+        final StoredRecord record = RecordEnvelope.decode(
+          _db._toEnvelope(pair.value, pair.key),
+        );
+        final Object? value = record.value;
+        if (value is! Map<String, dynamic> || record.isExpiredAt(start)) {
+          continue;
+        }
+        records.add(
+          DocumentRecord.fromKeyBytes(
+            pair.key,
+            prefixLength,
+            value,
+            expiresAt: record.expiresAt,
+          ),
         );
       }
+      if (records.isNotEmpty) yield records;
     }
   }
 
   @override
-  Stream<String> scanDocumentIds(String collection) async* {
-    // Keys only: values are decrypted just far enough to check expiry, and
-    // documents are never decoded.
-    await for (final String key in _db.keys(prefix: '$collection:')) {
-      yield key.substring(collection.length + 1);
+  Future<int> countDocuments(String collection) async {
+    int count = 0;
+    final DateTime now = DateTime.now();
+    final MemoryStore? memory = _db._memory;
+    if (memory != null) {
+      _db._ensureOpen();
+      final String prefix = '$collection:';
+      memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), now, (_, _) {
+        count++;
+        return true;
+      });
+      return count;
     }
+    // Values are decrypted just far enough to check their expiry, and
+    // documents are never decoded.
+    await for (final (List<KeyValue> pairs, int _) in _stored(collection)) {
+      for (final KeyValue pair in pairs) {
+        if (!RecordEnvelope.isExpired(
+          _db._toEnvelope(pair.value, pair.key),
+          now,
+        )) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  /// The stored entries of [collection], with the length of the part of
+  /// their keys that comes before the id.
+  Stream<(List<KeyValue>, int)> _stored(String collection) {
+    _db._ensureOpen();
+    final Uint8List prefix = ReaxDB.encodeKey('$collection:');
+    return ReaxDB._guardIoStream(
+      _db._path,
+      _db._storage.scanChunks(
+        startKey: prefix,
+        endKey: IndexKeyCodec.prefixUpperBound(prefix),
+      ),
+    ).map((List<KeyValue> pairs) => (pairs, prefix.length));
   }
 
   @override
@@ -2777,12 +2896,17 @@ final class _FacadeDocumentStore implements DocumentStore {
   ) async {
     final List<DocumentRecord>? now = getDocumentsNow(collection, ids);
     if (now != null) return now;
+    _db._ensureOpen();
     final List<DocumentRecord> found = <DocumentRecord>[];
-    for (final String id in ids) {
-      final StoredRecord? record = await _db._getRecord('$collection:$id');
-      final Object? value = record?.value;
+    final List<StoredRecord?> records = await _db._getRecords(<String>[
+      for (final String id in ids) '$collection:$id',
+    ]);
+    for (int i = 0; i < ids.length; i++) {
+      final Object? value = records[i]?.value;
       if (value is Map<String, dynamic>) {
-        found.add(DocumentRecord(id, value, expiresAt: record!.expiresAt));
+        found.add(
+          DocumentRecord(ids[i], value, expiresAt: records[i]!.expiresAt),
+        );
       }
     }
     return found;

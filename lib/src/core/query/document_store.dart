@@ -7,6 +7,10 @@
 /// events exactly like any other mutation.
 library;
 
+import 'dart:typed_data';
+
+import '../util/utf8.dart';
+
 /// A document together with the id it was loaded under.
 ///
 /// Query mutations (`update`, `delete`) always address documents by this id,
@@ -17,6 +21,7 @@ final class DocumentRecord {
   DocumentRecord(String id, this.document, {this.expiresAt})
     : _id = id,
       _key = id,
+      _keyBytes = null,
       _offset = 0;
 
   /// Creates a record for [document] stored under [key], whose id starts at
@@ -27,14 +32,29 @@ final class DocumentRecord {
     this.document, {
     this.expiresAt,
   }) : _key = key,
+       _keyBytes = null,
        _offset = offset;
 
-  final String _key;
+  /// Creates a record for [document] stored under the UTF-8 [key], whose id
+  /// starts at byte [offset]. The id is decoded only if someone asks for it.
+  DocumentRecord.fromKeyBytes(
+    Uint8List key,
+    int offset,
+    this.document, {
+    this.expiresAt,
+  }) : _key = null,
+       _keyBytes = key,
+       _offset = offset;
+
+  final String? _key;
+  final Uint8List? _keyBytes;
   final int _offset;
   String? _id;
 
   /// The id component of the storage key (`collection:id`).
-  String get id => _id ??= _key.substring(_offset);
+  String get id => _id ??=
+      _key?.substring(_offset) ??
+      decodeUtf8(Uint8List.sublistView(_keyBytes!, _offset));
 
   /// The decoded document.
   final Map<String, dynamic> document;
@@ -45,7 +65,7 @@ final class DocumentRecord {
 
 /// Read/write access to the documents of named collections.
 ///
-/// Implementations must back [scanDocuments] and [scanDocumentIds] with
+/// Implementations must back [scanDocuments] and [countDocuments] with
 /// `StorageEngine.scan` over the collection key prefix, so every document is
 /// visible regardless of its id shape (string ids, large numeric ids, UUIDs).
 abstract interface class DocumentStore {
@@ -68,11 +88,12 @@ abstract interface class DocumentStore {
   /// can only load them asynchronously ([getDocuments]).
   List<DocumentRecord>? getDocumentsNow(String collection, List<String> ids);
 
-  /// Streams every document of [collection] in storage key order.
-  Stream<DocumentRecord> scanDocuments(String collection);
+  /// Streams every document of [collection] in storage key order, in lists:
+  /// a stream event for every document costs more than decoding it.
+  Stream<List<DocumentRecord>> scanDocuments(String collection);
 
-  /// Streams every document id of [collection] without decoding documents.
-  Stream<String> scanDocumentIds(String collection);
+  /// Counts the entries of [collection] without decoding documents.
+  Future<int> countDocuments(String collection);
 
   /// Loads one document, or null when absent.
   Future<Map<String, dynamic>?> getDocument(String collection, String id);
