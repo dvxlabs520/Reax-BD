@@ -95,6 +95,17 @@ void main() {
         expect(await valueIn(path), 'original');
       });
 
+      test('is replaced by a restore with overwrite', () async {
+        final Uint8List bytes = await archive('seed');
+        await (await ReaxDB.importFromBytes(
+          bytes,
+          path: path,
+          overwrite: true,
+        )).close();
+        expect(await valueIn(path), 'seed');
+        expect(await valueIn(path), 'seed');
+      });
+
       test('is deleted for good', () async {
         expect(await ReaxDB.deleteDatabase(path), isTrue);
         expect(await ReaxDB.databaseExists(path), isFalse);
@@ -103,17 +114,16 @@ void main() {
     });
   }
 
-  test('overwrite replaces a database moved aside', () async {
+  test('deleteDatabase also deletes a migrated copy next to it', () async {
     await create(path, 'original');
-    await moveAside();
-    final Uint8List bytes = await archive('seed');
-    await (await ReaxDB.importFromBytes(
-      bytes,
-      path: path,
-      overwrite: true,
-    )).close();
-    expect(await valueIn(path), 'seed');
-    expect(await valueIn(path), 'seed');
+    await stageMigration('migrated');
+    // Neither is chosen by opening it.
+    await expectLater(
+      ReaxDB.open(path: path),
+      throwsA(isA<DatabaseLockedException>()),
+    );
+    expect(await ReaxDB.deleteDatabase(path), isTrue);
+    expect(root.listSync(), isEmpty);
   });
 
   test('deleteDatabase also deletes a complete restore of it', () async {
@@ -141,14 +151,15 @@ void main() {
 
   test('a swap is finished whatever the clock said', () async {
     await create(path, 'original');
-    // The third of January 1970.
-    await Directory(path).rename('$path.replaced-200000000000');
+    // Two minutes after the clock of a device without battery started.
+    await Directory(path).rename('$path.replaced-120000000');
     expect(await valueIn(path), 'original');
   });
 
   test('databases with a similar name are left alone', () async {
     final List<String> others = <String>[
       '$path.replaced-2',
+      '$path.replaced-20261227',
       '$path.importing-2',
     ];
     for (final String other in others) {

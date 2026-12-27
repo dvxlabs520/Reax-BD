@@ -549,6 +549,21 @@ abstract final class LegacyMigration {
     };
   }
 
+  /// Deletes the complete migrated database that a crash left next to [path],
+  /// when what it belongs to is being replaced or deleted.
+  static Future<void> discardCompleted(String path) async {
+    final String staging = stagingPathFor(path);
+    if (_activeStaging.contains(staging) ||
+        !await File(p.join(staging, completionMarkerName)).exists()) {
+      return;
+    }
+    // Under a name nothing recovers from: deleting is not atomic.
+    final Directory doomed = await Directory(staging).rename(
+      '${_absolute(path)}.importing-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    await doomed.delete(recursive: true);
+  }
+
   static Future<void> _writeCompletionMarker(
     String staging, {
     required String sourcePath,
