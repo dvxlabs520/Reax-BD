@@ -1,5 +1,5 @@
 name: reaxdb_example
-description: "A Flutter showcase of the ReaxDB 2.0 API, one screen per feature."
+description: "A Flutter showcase of the ReaxDB API, one screen per feature."
 # Prevents the example from being accidentally published to pub.dev.
 publish_to: 'none'
 
@@ -26,6 +26,8 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
 
   flutter_lints: ^6.0.0
