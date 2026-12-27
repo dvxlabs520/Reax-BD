@@ -185,10 +185,14 @@ final class RecordReader {
       shift += 7;
     }
     final payloadStart = start + 4 + lengthBytes;
-    final payloadEnd = payloadStart + length;
-    if (payloadEnd > bytes.length) {
+    // Compared without adding: a garbage length can overflow an int.
+    if (length < 0) {
+      return RecordReadResult(RecordReadStatus.crcMismatch, null, start);
+    }
+    if (length > bytes.length - payloadStart) {
       return RecordReadResult(RecordReadStatus.tornTail, null, start);
     }
+    final payloadEnd = payloadStart + length;
     final payload = Uint8List.sublistView(bytes, payloadStart, payloadEnd);
     if (Crc32.compute(payload) != storedCrc) {
       return RecordReadResult(RecordReadStatus.crcMismatch, null, start);

@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../core/encryption/encryption_config.dart';
 import '../core/errors/exceptions.dart';
 import '../core/logging/redaction.dart';
+import '../core/platform/native_io.dart' show syncDirectory;
 import '../core/util/byte_key.dart';
 import '../reaxdb.dart';
 import 'legacy_encryption.dart';
@@ -399,6 +400,7 @@ abstract final class LegacyMigration {
       // here on recoverInterrupted can finish the job after a crash.
       if (inPlace) {
         await Directory(sourcePath).rename(backupPath);
+        syncDirectory(p.dirname(_absolute(sourcePath)));
       } else {
         await _clearEmptyTarget(targetPath);
       }
@@ -411,6 +413,7 @@ abstract final class LegacyMigration {
     }
     try {
       await Directory(staging).rename(_absolute(targetPath));
+      syncDirectory(p.dirname(_absolute(targetPath)));
     } finally {
       _activeStaging.remove(staging);
     }
@@ -897,7 +900,21 @@ abstract final class LegacyMigration {
       );
     }
 
-    if (best!.mode == LegacyEncryptionMode.none &&
+    // AES-GCM authenticates every value, so one hit proves the key. Xor and
+    // plaintext do not: a wrong key still turns a few values into something
+    // readable, and the rest into garbage.
+    if (best!.mode != LegacyEncryptionMode.aes256 &&
+        bestHits * 2 <= sample.length) {
+      throw EncryptionException(
+        'Only $bestHits of ${sample.length} sampled records of this ReaxDB '
+        '1.x database could be read, so the '
+        '${legacyEncryptionKey == null || legacyEncryptionKey.isEmpty ? 'database is probably encrypted. Pass the original key as '
+                  'legacyEncryptionKey.' : 'legacy encryption key is probably wrong. Nothing was '
+                  'migrated.'}',
+      );
+    }
+
+    if (best.mode == LegacyEncryptionMode.none &&
         legacyEncryptionKey != null &&
         legacyEncryptionKey.isNotEmpty) {
       warnings.add(

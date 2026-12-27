@@ -44,6 +44,7 @@ import 'dart:typed_data';
 
 import '../errors/exceptions.dart';
 import '../util/code_point_order.dart';
+import '../util/utf8.dart';
 
 /// Reserved key prefix for index entry keys: `0x00 i d x 0x00`.
 final Uint8List indexEntryPrefix = Uint8List.fromList(const [
@@ -325,7 +326,7 @@ final class IndexValueCodec {
           cursor += 2;
           continue;
         }
-        return utf8.decode(out.toBytes());
+        return decodeUtf8(out.toBytes());
       }
       out.addByte(byte);
       cursor++;
@@ -476,10 +477,13 @@ int _compareNumbersExactly(num a, num b) {
 }
 
 /// Whether the index encoding of [value] is exact, so a bound on it can be
-/// used as written. Integers of magnitude 2^53 and above are not: 2^53
-/// itself is representable, but 2^53 + 1 encodes the same.
+/// used as written. Numbers of magnitude 2^53 and above are not: 2^53
+/// itself is representable, but 2^53 + 1 encodes the same. Nor is a string
+/// with half of a surrogate pair, which UTF-8 replaces.
 bool isExactlyEncodable(dynamic value) {
-  if (value is int) return value.abs() < _maxExactInt;
+  if (value is int) return value > -_maxExactInt && value < _maxExactInt;
+  if (value is double) return !(value.abs() >= _maxExactInt);
+  if (value is String) return !hasLoneSurrogate(value);
   if (value is List) return value.every(isExactlyEncodable);
   if (value is Map) return value.values.every(isExactlyEncodable);
   return true;

@@ -166,17 +166,21 @@ final class _ArchiveReader {
 ///
 /// Only AES-256 is accepted: a backup is the copy most likely to leave the
 /// device, so the obfuscation config is refused rather than offered.
-EncryptionEngine? _archiveEngine(EncryptionConfig config, Uint8List? salt) =>
-    switch (config) {
-      NoEncryptionConfig() => null,
-      Aes256KeyConfig() ||
-      Aes256PassphraseConfig() => EncryptionEngine(config, kdfSalt: salt),
-      ObfuscationConfig() => throw const EncryptionException(
-        'Backups can be encrypted with AES-256 only. XOR obfuscation is not '
-        'encryption; use EncryptionConfig.aes256(...) or '
-        'EncryptionConfig.aes256FromPassphrase(...).',
-      ),
-    };
+Future<EncryptionEngine?> _archiveEngine(
+  EncryptionConfig config,
+  Uint8List? salt,
+) async => switch (config) {
+  NoEncryptionConfig() => null,
+  // Off this isolate: deriving a key from a passphrase takes long enough to
+  // freeze a user interface.
+  Aes256KeyConfig() || Aes256PassphraseConfig() =>
+    await EncryptionEngine.create(config, kdfSalt: salt),
+  ObfuscationConfig() => throw const EncryptionException(
+    'Backups can be encrypted with AES-256 only. XOR obfuscation is not '
+    'encryption; use EncryptionConfig.aes256(...) or '
+    'EncryptionConfig.aes256FromPassphrase(...).',
+  ),
+};
 
 Future<int> _exportArchive(
   ReaxDB db,
@@ -186,7 +190,7 @@ Future<int> _exportArchive(
   final Uint8List? salt = encryption is Aes256PassphraseConfig
       ? KeyDerivation.generateSalt()
       : null;
-  final EncryptionEngine? cipher = _archiveEngine(encryption, salt);
+  final EncryptionEngine? cipher = await _archiveEngine(encryption, salt);
 
   final File target = File(archivePath);
   await target.parent.create(recursive: true);
@@ -354,19 +358,22 @@ const String _restoreCompleteMarker = 'RESTORE_COMPLETE';
 /// Finishes or undoes a restore into [path] that a crash interrupted while
 /// swapping directories, so the next open never sees an empty database.
 ///
-/// It acts only when [path] is missing or empty, which happens exactly when
-/// the swap stopped between moving the original away and moving the
-/// restored copy in. A complete restore is then moved into place; without
-/// one, the original goes back. When [path] holds a database, original
-/// copies left behind by a finished swap are deleted. Staging directories
-/// without the completion marker are left alone: another process may still
-/// be restoring into them.
+/// It acts only when [path] holds no database (no header file), which
+/// happens exactly when the swap stopped between moving the original away
+/// and moving the restored copy in. A complete restore is then moved into
+/// place; without one, the original goes back. Files something else created
+/// in [path] meanwhile are kept.
+///
+/// When [path] holds a database, original copies left behind by a finished
+/// swap are deleted, and so is what an interrupted restore or rekey left
+/// next to it, once old enough that no process can still be using it.
 Future<void> _recoverInterruptedRestore(String path) async {
   final String absolute = p.absolute(path);
   final Directory parent = Directory(p.dirname(absolute));
   if (!await parent.exists()) return;
   final String base = p.basename(absolute);
   final List<Directory> staged = <Directory>[];
+  final List<File> rekeyArchives = <File>[];
   final List<Directory> replaced = <Directory>[];
   // Windows paths compare without regard to case (and the canonical path
   // is lowercased there).
@@ -374,20 +381,24 @@ Future<void> _recoverInterruptedRestore(String path) async {
       ? name.toLowerCase().startsWith(prefix.toLowerCase())
       : name.startsWith(prefix);
   await for (final FileSystemEntity entity in parent.list()) {
-    if (entity is! Directory) continue;
     final String name = p.basename(entity.path);
+    if (entity is File && startsWith(name, '$base.rekey-')) {
+      rekeyArchives.add(entity);
+    }
+    if (entity is! Directory) continue;
     if (startsWith(name, '$base.importing-')) staged.add(entity);
     if (startsWith(name, '$base.replaced-')) replaced.add(entity);
   }
-  if (staged.isEmpty && replaced.isEmpty) return;
+  if (staged.isEmpty && replaced.isEmpty && rekeyArchives.isEmpty) return;
   // The names end in a timestamp: the newest sorts last.
   int byName(Directory a, Directory b) => a.path.compareTo(b.path);
   staged.sort(byName);
   replaced.sort(byName);
 
   final Directory target = Directory(absolute);
-  final bool targetMissing =
-      !await target.exists() || await target.list().isEmpty;
+  final bool targetMissing = !await File(
+    p.join(absolute, ReaxDB.headerFileName),
+  ).exists();
   if (targetMissing) {
     Directory? complete;
     for (final Directory dir in staged.reversed) {
@@ -399,7 +410,11 @@ Future<void> _recoverInterruptedRestore(String path) async {
     final Directory? source =
         complete ?? (replaced.isEmpty ? null : replaced.last);
     if (source == null) return;
-    if (await target.exists()) await _retryWhileBusy(target.delete);
+    if (await target.exists()) {
+      // Nobody holds a lock on a directory without a database.
+      await _moveEntries(target, source, owned: _isLockEntry);
+      await _retryWhileBusy(() => target.delete(recursive: true));
+    }
     await _retryWhileBusy(() => source.rename(absolute));
     syncDirectory(parent.path);
     if (identical(source, complete)) staged.remove(source);
@@ -408,8 +423,86 @@ Future<void> _recoverInterruptedRestore(String path) async {
   final File marker = File(p.join(absolute, _restoreCompleteMarker));
   if (await marker.exists()) await marker.delete();
   for (final Directory old in replaced) {
-    await _retryWhileBusy(() => old.delete(recursive: true));
+    await _discardReplaced(old, absolute);
   }
+  // A rekey archive is encrypted with a key that died with its process. A
+  // staged restore is complete or not, but the database in place is newer
+  // knowledge than either; left behind, it would come back if the user
+  // deleted the database later.
+  for (final FileSystemEntity leftover in <FileSystemEntity>[
+    ...rekeyArchives,
+    ...staged,
+  ]) {
+    if (_isAbandoned(leftover.path)) {
+      await _retryWhileBusy(() => leftover.delete(recursive: true));
+    }
+  }
+}
+
+/// How old a temporary file of a restore or rekey must be before it counts
+/// as abandoned rather than in use by another process.
+const Duration _abandonedAfter = Duration(days: 1);
+
+/// Whether [path], whose name carries the time it was created in
+/// microseconds (`...-<micros>` or `...-<micros>.rxdb`), is abandoned.
+bool _isAbandoned(String path) {
+  final String name = p.basename(path);
+  final int? micros = int.tryParse(
+    name.substring(name.lastIndexOf('-') + 1).replaceFirst('.rxdb', ''),
+  );
+  // A plausible time, so a directory of the user that happens to be called
+  // `<database>.importing-2` is never taken for one of these.
+  return micros != null &&
+      micros > DateTime.utc(2024).microsecondsSinceEpoch &&
+      DateTime.now().microsecondsSinceEpoch - micros >
+          _abandonedAfter.inMicroseconds;
+}
+
+/// Whether [name] is a file or directory ReaxDB itself keeps in a database
+/// directory.
+bool _isDatabaseEntry(String name) =>
+    _isLockEntry(name) ||
+    name == ReaxDB.headerFileName ||
+    name == _restoreCompleteMarker ||
+    name.startsWith('${ReaxDB.headerFileName}.') ||
+    LsmStorageEngine.ownsEntry(name);
+
+bool _isLockEntry(String name) =>
+    name == ReaxDB.lockFileName || name == _DatabaseLock.isolateLockFileName;
+
+/// Moves every entry of [from] that is not [owned] to [to], under another
+/// name when [to] already has an entry called the same.
+Future<void> _moveEntries(
+  Directory from,
+  Directory to, {
+  required bool Function(String name) owned,
+}) async {
+  if (!await from.exists()) return;
+  await for (final FileSystemEntity entity in from.list(followLinks: false)) {
+    final String name = p.basename(entity.path);
+    if (owned(name)) continue;
+    await to.create(recursive: true);
+    String destination = p.join(to.path, name);
+    if (await FileSystemEntity.type(destination, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      destination =
+          '$destination.kept-${DateTime.now().microsecondsSinceEpoch}';
+    }
+    await _retryWhileBusy(() => entity.rename(destination));
+  }
+}
+
+/// Deletes [old], a database that a restore into [path] replaced, after
+/// moving to [path] whatever in it is not ReaxDB's: files of the app, or
+/// those of a 1.x database opened with [LegacyMigrationMode.off].
+Future<void> _discardReplaced(Directory old, String path) async {
+  await _moveEntries(old, Directory(path), owned: _isDatabaseEntry);
+  await _moveEntries(
+    Directory(p.join(old.path, 'wal')),
+    Directory(p.join(path, 'wal')),
+    owned: WriteAheadLog.ownsFile,
+  );
+  await _retryWhileBusy(() => old.delete(recursive: true));
 }
 
 Future<void> _installRestoredDatabase(
@@ -444,7 +537,7 @@ Future<void> _installRestoredDatabase(
   await _retryWhileBusy(() => staging.rename(path));
   syncDirectory(p.dirname(p.absolute(path)));
   await File(p.join(path, _restoreCompleteMarker)).delete();
-  await _retryWhileBusy(() => Directory(replaced).delete(recursive: true));
+  await _discardReplaced(Directory(replaced), path);
 }
 
 Future<ReaxDB> _importArchive({
@@ -455,6 +548,13 @@ Future<ReaxDB> _importArchive({
   required SyncMode syncMode,
   required bool overwrite,
 }) async {
+  // A trailing separator would put the temporary siblings inside [path]. A
+  // link is followed: renaming would replace the link itself and leave the
+  // old database, perhaps the unencrypted one, where it points.
+  path = p.normalize(path);
+  if (await FileSystemEntity.isLink(path) && await Directory(path).exists()) {
+    path = await Directory(path).resolveSymbolicLinks();
+  }
   final File file = File(archivePath);
   if (!await file.exists()) {
     throw CorruptionException(
@@ -545,7 +645,7 @@ Future<ReaxDB> _importArchive({
             'with as archiveEncryption.',
           );
         }
-        cipher = _archiveEngine(given, salt);
+        cipher = await _archiveEngine(given, salt);
         final Uint8List check = await reader.readBytes(
           await reader.readVarint(),
         );
@@ -555,6 +655,17 @@ Future<ReaxDB> _importArchive({
           );
         }
       }
+    }
+
+    if (cipher == null &&
+        archiveEncryption != null &&
+        archiveEncryption is! NoEncryptionConfig) {
+      // Whoever can replace the file could swap an encrypted backup for
+      // plain data of their own.
+      throw const EncryptionException(
+        'The archive is not encrypted, but archiveEncryption was given. If '
+        'you trust the file, restore it without archiveEncryption.',
+      );
     }
 
     final Map<String, dynamic> meta =
@@ -584,7 +695,7 @@ Future<ReaxDB> _importArchive({
 
     void addRecord(Uint8List plain) {
       final (int keyLength, int keyRead) = Varint.read(plain, 0);
-      final String key = utf8.decode(
+      final String key = decodeUtf8(
         Uint8List.sublistView(plain, keyRead, keyRead + keyLength),
       );
       final StoredRecord record = RecordEnvelope.decode(
@@ -612,10 +723,12 @@ Future<ReaxDB> _importArchive({
         if (batch.length >= _archiveBatchSize) await flushBatch();
       }
     } else {
+      int records = 0;
       while (true) {
         final int recordLength = await reader.readVarint();
         if (recordLength == 0) break;
         final Uint8List stored = await reader.readBytes(recordLength);
+        records++;
         addRecord(
           cipher == null
               ? stored
@@ -623,7 +736,13 @@ Future<ReaxDB> _importArchive({
         );
         if (batch.length >= _archiveBatchSize) await flushBatch();
       }
-      await reader.readVarint(); // record count, covered by the digest
+      final int expected = await reader.readVarint();
+      if (records != expected) {
+        throw CorruptionException(
+          'The archive should hold $expected records but holds $records',
+          path: archivePath,
+        );
+      }
     }
     await flushBatch();
     if (!reader.atEnd) {

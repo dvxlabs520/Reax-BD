@@ -127,18 +127,29 @@ final class _HandlePool {
       _IdleHandleLru.instance.remove(h);
       return h.raf;
     }
-    if (_opened < capacity) {
-      _opened++;
-      try {
-        return await File(path).open();
-      } catch (_) {
-        _opened--;
-        rethrow;
-      }
-    }
+    if (_opened < capacity) return _openHandle();
     final c = Completer<RandomAccessFile>();
     _waiters.add(c);
     return c.future;
+  }
+
+  Future<RandomAccessFile> _openHandle() async {
+    _opened++;
+    try {
+      return await File(path).open();
+    } catch (_) {
+      _opened--;
+      // A waiter counts on a handle being released, and this one never will
+      // be: let the next in line try to open its own instead of waiting for
+      // nothing.
+      if (_waiters.isNotEmpty) {
+        final next = _waiters.removeFirst();
+        unawaited(
+          _openHandle().then(next.complete, onError: next.completeError),
+        );
+      }
+      rethrow;
+    }
   }
 
   void release(RandomAccessFile raf) {

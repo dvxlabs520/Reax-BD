@@ -316,6 +316,18 @@ extension ReactiveStreamExtension on Stream<DatabaseChangeEvent> {
 /// change events, for initial-snapshot delivery.
 typedef SnapshotLoader = Future<List<DatabaseChangeEvent>> Function();
 
+/// How [ChangeStreamHub.watch] reads the text it is given.
+enum WatchKind {
+  /// A pattern, where `*` matches any run of characters.
+  pattern,
+
+  /// Exactly one key; a `*` in it is an ordinary character.
+  key,
+
+  /// A key prefix; a `*` in it is an ordinary character.
+  prefix,
+}
+
 /// Registry of pattern subscriptions that the database facade publishes
 /// change events into.
 ///
@@ -361,6 +373,18 @@ final class ChangeStreamHub {
   /// the isolate that opened the database.
   void Function(DatabaseChangeEvent event)? tap;
 
+  /// Which keys [tap] wants; null means all of them.
+  bool Function(String key)? tapFilter;
+
+  /// Whether publishing an event for [key] could reach anyone. May say yes
+  /// for a key nobody watches, never no for one somebody does; lets a
+  /// writer skip building events that nobody receives.
+  bool isWatched(String key) =>
+      _exact.containsKey(key) ||
+      _byPrefix.isNotEmpty ||
+      _globs.isNotEmpty ||
+      (tap != null && (tapFilter?.call(key) ?? true));
+
   /// Delivers [event] to every matching pattern subscription.
   ///
   /// Must be called only AFTER the write's durability point.
@@ -405,6 +429,7 @@ final class ChangeStreamHub {
   Stream<DatabaseChangeEvent> watch(
     String pattern, {
     SnapshotLoader? initialEvents,
+    WatchKind kind = WatchKind.pattern,
   }) {
     if (_closed) {
       throw const DatabaseClosedException('ChangeStreamHub is closed');
@@ -416,11 +441,17 @@ final class ChangeStreamHub {
       bool snapshotDone = initialEvents == null;
       bool paused = false;
       bool ended = false;
+      bool sourceDone = false;
       late final StreamSubscription<DatabaseChangeEvent> subscription;
 
       void drain() {
         while (!ended && !paused && snapshotDone && queued.isNotEmpty) {
           controller.add(queued.removeFirst());
+        }
+        // The stream ends only after what was queued has been delivered.
+        if (sourceDone && !ended && snapshotDone && queued.isEmpty) {
+          ended = true;
+          unawaited(controller.close());
         }
       }
 
@@ -440,7 +471,7 @@ final class ChangeStreamHub {
         unawaited(controller.close());
       }
 
-      subscription = _streamFor(pattern).listen(
+      subscription = _streamFor(pattern, kind).listen(
         (DatabaseChangeEvent event) {
           if (ended) return;
           if (!paused && snapshotDone && queued.isEmpty) {
@@ -455,9 +486,8 @@ final class ChangeStreamHub {
         },
         onError: controller.addError,
         onDone: () {
-          if (ended) return;
+          sourceDone = true;
           drain();
-          controller.close();
         },
       );
       controller
@@ -509,7 +539,15 @@ final class ChangeStreamHub {
     await Future.wait(pending);
   }
 
-  Stream<DatabaseChangeEvent> _streamFor(String pattern) {
+  Stream<DatabaseChangeEvent> _streamFor(String pattern, WatchKind kind) {
+    switch (kind) {
+      case WatchKind.key:
+        return _acquire(_exact, pattern).stream;
+      case WatchKind.prefix:
+        return _acquire(_byPrefix, pattern).stream;
+      case WatchKind.pattern:
+        break;
+    }
     final int starIndex = pattern.indexOf('*');
     if (starIndex < 0) {
       return _acquire(_exact, pattern).stream;
@@ -544,6 +582,7 @@ final class ChangeStreamHub {
     return _globs.putIfAbsent(pattern, () {
       final RegExp regex = RegExp(
         '^${pattern.split('*').map(RegExp.escape).join('.*')}\$',
+        dotAll: true, // a key may hold a line break
       );
       late final _GlobWatcher watcher;
       watcher = _GlobWatcher(

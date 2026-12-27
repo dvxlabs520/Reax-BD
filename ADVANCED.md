@@ -88,6 +88,11 @@ as a `Uint8List`; any other list of ints is stored as a list of numbers.
 Anything else throws `SerializationException` at write time. ReaxDB never
 silently stores a mangled value or returns `null` to mean "decode failed".
 
+One limit applies to keys. They are stored as UTF-8, which cannot hold half of
+a surrogate pair (what is left when a string is cut in the middle of an
+emoji), so two keys that differ only there are the same key. Values keep such
+strings exactly.
+
 Documents use the key shape `collection:id`. That is what queries, indexes and
 typed collections address. Typed collections store ordinary documents under
 `<name>:<id>`, so they share indexes, queries and change streams with untyped
@@ -279,7 +284,8 @@ One LRU cache with per-entry TTL, bounded by entry count and by memory.
   structurally impossible.
 - A `get` that finds an expired entry removes it and counts one miss and one
   expiration. One logical lookup is one hit or one miss, never three.
-- Prefix invalidation is `O(log n + k)` through a key-sorted view.
+- Prefix invalidation checks every cached key, so it is `O(n)` in the size of
+  the cache.
 
 `db.cacheStats` reports hits, misses, evictions, expirations, entry count,
 memory and hit ratio.
@@ -404,7 +410,11 @@ How each part behaves:
   `ReaxDB.closeAll()` closes background databases too.
 - **Closing** waits until the engine isolate has exited. If the engine
   isolate dies without being closed, calls in flight and later calls fail
-  with `StorageException`, and the change streams end.
+  with `StorageException`, and the change streams end (a new `watch` then
+  throws `DatabaseClosedException`).
+- **Ending without closing.** If the isolate that opened the database ends
+  without calling `close()`, the engine closes the database and exits, so the
+  path can be opened again a moment later.
 - **Nothing keeps the process alive.** The calling isolate's port keeps it
   alive only while a call is waiting for its reply, and there are no
   timers. A program that returns from `main` without closing a background
@@ -453,7 +463,17 @@ sorts first). Add a type condition if your data mixes types.
 
 Without `orderBy`, the order of results, and therefore which documents a
 `limit` returns, depends on whether an index served the query. Add `orderBy`
-when it matters.
+when it matters. Documents with equal values are then ordered by id, so pages
+made with `offset` and `limit` never repeat or skip one.
+
+A query reads while other writes go on. Each range of an index is read as a
+snapshot, but `whereIn` reads one range per value, so a document that moves
+between two listed values during the query can be missed or seen in its older
+place. Run the query inside a write-free moment if that matters.
+
+`count()` without conditions counts keys, so it includes values stored under
+`collection:` that are not documents. `update` sets top-level fields; a dotted
+name such as `address.city` is stored as a field with that name.
 
 Collection names must not contain `:`, because document keys are
 `collection:id` and are split at the first `:`. `query`, `collection` and
@@ -560,7 +580,9 @@ the same expiry instant.
 ## Change streams
 
 `db.watch(pattern)` streams `DatabaseChangeEvent`s. `*` matches everything,
-`prefix*` matches by prefix, and anything else is an exact key. Events fire
+`prefix*` matches by prefix, and a pattern without `*` is an exact key. For a
+key or prefix that contains a `*` of its own, use `watchKey` or `watchPrefix`,
+which take it literally. Events fire
 only after the durability point, so they never announce a write that is not
 on disk. `ReaxEntry.toString()` and `DatabaseChangeEvent.toString()` are
 redacted: they never print key or value content.
@@ -678,9 +700,15 @@ is a reasonable starting point for mobile.
 `exportTo` blocks writes for the duration of the scan. On a large database
 schedule it when the application is idle. The archive is a single streamed
 file with a verified SHA-256 digest, written to a temporary file and renamed
-into place. It is plaintext unless you pass `encryption:`; it is created with
-the process's default file permissions, so keep it somewhere only your app
-can read.
+into place. It is plaintext unless you pass `encryption:`. Only the owner can
+read the file (mode 0600; on Windows it inherits the folder's permissions).
+
+Encryption hides the contents of a backup and proves that each record was
+written with your key. It does not prove that the file is whole: someone who
+can change it could take records out. If you restore backups from a place
+others can write to, check the file itself first, for example against a
+digest you keep elsewhere. When you pass `archiveEncryption`, an archive that
+is not encrypted is refused.
 
 `importFrom` verifies the digest over the whole file first, restores in
 batches into a temporary sibling directory, recreates the indexes and only
@@ -688,14 +716,20 @@ then moves the result into place. Replacing an existing database takes two
 renames. Since 2.5.0 a crash between them is recovered on the next open: a
 complete restore (marked by a `RESTORE_COMPLETE` file written before the
 swap) is moved into place, and otherwise the original goes back. With `overwrite: true` it replaces only a
-ReaxDB database that no instance has open, never any other directory.
+ReaxDB database that no instance has open, never any other directory. Files
+that are not ReaxDB's in the replaced directory are kept.
 Archives written by 2.0 (format version 1) are still restored.
 
 ### Disk full and other I/O failures
 
 A failed write (for example `ENOSPC`) throws `StorageException` and is not
 applied: the write-ahead log is rolled back to the last complete record, so
-the database stays readable and later writes succeed once space is free. A
+the database stays readable and later writes succeed once space is free. The
+exception is `sync:` stronger than the database's own mode: if only that extra
+fsync fails, the write throws but stays applied, and reads show it. If a write
+fails, cannot be undone because the disk refuses that too, and the process
+ends before another write succeeds, the next open may find that write: all of
+it, never a part. A
 failure in background maintenance after a write is already durable (flushing
 the memtable, compaction) does not fail that write; it is logged and retried
 on a later write.

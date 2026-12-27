@@ -61,7 +61,6 @@ final class LsmStorageEngine implements StorageEngine {
 
   MemTable _memtable;
   bool _closed = false;
-  int _internalTxCounter = 0;
 
   /// How many sealed memtables may wait for their flush before writes wait.
   static const int maxSealedMemtables = 2;
@@ -128,11 +127,42 @@ final class LsmStorageEngine implements StorageEngine {
       levelSizeMultiplier: levelSizeMultiplier,
       targetTableBytes: targetTableBytes,
     );
-    final wal = await WriteAheadLog.open(
-      directory: p.join(directory, 'wal'),
-      syncMode: syncMode,
-      maxFileBytes: walMaxFileBytes,
-    );
+    WriteAheadLog? wal;
+    try {
+      wal = await WriteAheadLog.open(
+        directory: p.join(directory, 'wal'),
+        syncMode: syncMode,
+        maxFileBytes: walMaxFileBytes,
+      );
+      return await _recover(
+        directory: directory,
+        wal: wal,
+        lsm: lsm,
+        memtableSizeBytes: memtableSizeBytes,
+        walFlushThresholdBytes: walFlushThresholdBytes,
+        onMaintenanceError: onMaintenanceError,
+      );
+    } catch (_) {
+      // Release the files, so a failed open can be retried any number of
+      // times.
+      try {
+        await wal?.close();
+      } catch (_) {
+        // The first error is the one to report.
+      }
+      await lsm.close();
+      rethrow;
+    }
+  }
+
+  static Future<LsmStorageEngine> _recover({
+    required String directory,
+    required WriteAheadLog wal,
+    required LsmTree lsm,
+    required int memtableSizeBytes,
+    required int? walFlushThresholdBytes,
+    required void Function(Object error, StackTrace stack)? onMaintenanceError,
+  }) async {
     final engine = LsmStorageEngine._(
       directory,
       wal,
@@ -162,6 +192,10 @@ final class LsmStorageEngine implements StorageEngine {
     }
     return engine;
   }
+
+  /// Whether [name] is one of the entries an engine keeps in its root
+  /// directory.
+  static bool ownsEntry(String name) => name == 'wal' || name == 'tables';
 
   /// The most recent maintenance (automatic flush/compaction) error that a
   /// later successful flush has not cleared yet, or null.
@@ -202,12 +236,14 @@ final class LsmStorageEngine implements StorageEngine {
       _ensureOpen();
       await _waitForRoom();
       final entries = <WalEntry>[];
-      int? txId = transactionId;
-      final needsTxFraming = ops.length > 1 || txId != null;
-      if (needsTxFraming) {
-        txId ??= _internalTxBase + _internalTxCounter++;
-        entries.add(WalEntry.txBegin(txId));
-      }
+      // The id in the log is always the engine's own, built from the
+      // sequence number so that no session ever repeats one. A caller's
+      // [transactionId] restarts at 1 every session: after a torn batch, a
+      // later commit with the same id would bring that batch back.
+      final int? txId = ops.length > 1 || transactionId != null
+          ? _internalTxBase + _wal.lastSequenceNumber + 1
+          : null;
+      if (txId != null) entries.add(WalEntry.txBegin(txId));
       for (final op in ops) {
         entries.add(
           op.isDelete
@@ -215,9 +251,7 @@ final class LsmStorageEngine implements StorageEngine {
               : WalEntry.put(op.key, op.value!, transactionId: txId),
         );
       }
-      if (needsTxFraming) {
-        entries.add(WalEntry.txCommit(txId!));
-      }
+      if (txId != null) entries.add(WalEntry.txCommit(txId));
       // Durability point: appendAll returns only after the batch is durable
       // per the WAL's sync mode. If it throws, nothing below runs and the
       // batch is not visible.
