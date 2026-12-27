@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.1] - 2026-12-27
+
+Faster where Hive was still ahead: batches, durable writes, and queries and
+loops over a database kept in memory. Your code and your files keep working as
+they are.
+
+### Added
+
+- `scanSync()` and `scanPrefixSync()`: go through a database opened with
+  `keepInMemory: true` in a plain `for` loop, without `await`.
+
+### Faster
+
+With 100,000 documents, 2.8.0 against 2.8.1 (see `BENCHMARKS.md`):
+
+- Batches of 500: 211k to 483k documents per second.
+- Writes with `SyncMode.os`: 59k to 136k per second. With `SyncMode.none`: 151k
+  to 225k. The default, which waits for the disk: 20k to 24k.
+- With `keepInMemory`: `get` from 1.31M to 2.08M per second, opening from 164 to
+  98 ms, and a query with 20,000 results from 24 to 4 ms.
+- Documents in memory share the names of their fields, which takes less
+  memory.
+
+### Changed
+
+- With `keepInMemory`, the maps and lists you read are copied when you first
+  change them, and not every time you read them. You can still change them
+  freely: what is stored never changes until you `put` it.
+- The guide shows how to create an index only once, with `hasIndex`. Creating
+  one that exists throws a `QueryException`, as before.
+
+### Example
+
+- A new look, for phones and for wide windows, light and dark.
+- New screens: live queries, speed and the background engine. It also runs on
+  the web.
+- "Typed collections" failed from the second time it was opened, and "Ten at
+  once" in "Transactions" always ended in an error. Both are fixed.
+
 ## [2.8.0] - 2026-12-27
 
 Runs on the web, watches queries, has "or" conditions and unique indexes, and is

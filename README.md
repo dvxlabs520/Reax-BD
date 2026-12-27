@@ -62,7 +62,18 @@ to it. It runs on phones, desktops and in a browser.
 
 <img src="doc/screenshots/desktop.png" width="736" alt="Example app on a desktop: the list of demos, a live query and its code">
 
-## New in 2.8.0
+## New in 2.8.1
+
+- **Faster than Hive in most of what we measure**: durable writes, batches,
+  repeated reads and opening. Queries and loops over data kept in memory are
+  about as fast. [The numbers, and where Hive is still
+  ahead](#reaxdb-or-hive).
+- **`scanSync()`**: go through a database kept in memory in a plain `for`
+  loop, without `await`.
+- **A new example app** with a screen for each feature. It is the one in the
+  pictures above.
+
+And in 2.8.0:
 
 - **Runs in the browser**, in JavaScript and WebAssembly. [What is different
   there](#on-the-web).
@@ -120,15 +131,22 @@ smaller sizes in [BENCHMARKS.md](BENCHMARKS.md#reaxdb-and-hive)):
 
 | | ReaxDB | ReaxDB, `keepInMemory` | Hive |
 | --- | ---: | ---: | ---: |
-| Durable write | 20.4k/s | 20.5k/s | 25.4k/s (`put` + `flush`) |
-| Batch of 500 | 211.4k/s | | 324.9k/s |
-| Read | 51.6k/s | 1.31M/s | 0.89M/s |
-| Open | 11 ms | 164 ms | 256 ms |
-| Query, 20,000 results | 70 ms | 24 ms | 3.4 ms (`values.where`) |
+| Durable write | 23.8k/s | 21.8k/s | 20.7k/s (`put` + `flush`) |
+| Batch of 500 | 482.8k/s | | 312.3k/s |
+| Read | 43.2k/s | 2.08M/s | 0.79M/s |
+| First read after opening | 45.2k/s | 0.69M/s | 0.73M/s |
+| Open | 7 ms | 98 ms | 295 ms |
+| Query, 20,000 results | 66 ms | 3.9 ms | 4.0 ms (`values.where`) |
+| Go through everything | 0.51M/s | 31.3M/s (`scanSync`) | 29.5M/s |
 
-Choose Hive if you need the fastest possible iteration over everything you
-store. Choose ReaxDB if losing a write is not acceptable, or
-if you need queries, transactions or expiry.
+With `keepInMemory`, ReaxDB decodes each document the first time it is read,
+and Hive decodes them all while opening. That is why ReaxDB opens faster, and
+why its first pass over everything is slower: 0.16 seconds for these 100,000
+documents. The last two rows are measured after that first pass.
+
+Choose Hive if you only need a small key/value store and want its `TypeAdapter`
+model. Choose ReaxDB if losing a write is not acceptable, or if you need
+queries, transactions or expiry.
 
 ## Moving from Hive? (2.7.0)
 
