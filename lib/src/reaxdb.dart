@@ -3,7 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show Random, min;
+import 'dart:math' show Random, max, min;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -29,6 +29,7 @@ import 'core/storage/storage_engine.dart';
 import 'core/storage/sync_mode.dart';
 import 'core/streams/reactive_stream.dart';
 import 'core/transactions/transaction_manager.dart';
+import 'core/util/copy_on_write.dart';
 import 'core/util/record_codec.dart' show Crc32;
 import 'core/util/utf8.dart';
 import 'core/util/value_codec.dart';
@@ -994,7 +995,7 @@ final class ReaxDB {
         await _reclaimExpired(<String>[key]);
         return null;
       }
-      return _cast<T>(key, copyValue(entry.value));
+      return _cast<T>(key, shareValue(entry.value));
     }
     final Uint8List keyBytes = encodeKey(key);
     final DateTime now = DateTime.now();
@@ -1128,13 +1129,7 @@ final class ReaxDB {
   /// expired entry reads as absent and is reclaimed in the background.
   T? getSync<T>(String key) {
     _ensureOpen();
-    final MemoryStore? memory = _memory;
-    if (memory == null) {
-      throw const UnsupportedApiException(
-        'getSync needs a database opened with keepInMemory: true. Use '
-        'get, which works in both modes.',
-      );
-    }
+    final MemoryStore memory = _memoryFor('getSync', 'get');
     _checkKey(key);
     final MemoryEntry? entry = memory[key];
     if (entry == null) return null;
@@ -1142,7 +1137,7 @@ final class ReaxDB {
       unawaited(_track(() => _reclaimExpired(<String>[key])));
       return null;
     }
-    return _cast<T>(key, copyValue(entry.value));
+    return _cast<T>(key, shareValue(entry.value));
   }
 
   /// The validation of [encodeKey], without encoding: a key's first UTF-8
@@ -1256,7 +1251,9 @@ final class ReaxDB {
         : encodeKey(startKey);
     final Uint8List? end = endKey == null ? null : encodeKey(endKey);
     if (_memory != null) {
-      yield* _memoryScan<T>(startKey, endKey, limit, reverse);
+      yield* Stream<ReaxEntry<T>>.fromIterable(
+        _entriesOf<T>(_memory, startKey, endKey, limit, reverse),
+      );
       return;
     }
     yield* _scanRange<T>(start, end, limit, reverse);
@@ -1271,11 +1268,14 @@ final class ReaxDB {
     _ensureOpen();
     final Uint8List start = encodeKey(prefix);
     if (_memory != null) {
-      yield* _memoryScan<T>(
-        prefix,
-        MemoryStore.prefixUpperBound(prefix),
-        limit,
-        reverse,
+      yield* Stream<ReaxEntry<T>>.fromIterable(
+        _entriesOf<T>(
+          _memory,
+          prefix,
+          MemoryStore.prefixUpperBound(prefix),
+          limit,
+          reverse,
+        ),
       );
       return;
     }
@@ -1305,7 +1305,7 @@ final class ReaxDB {
     int yielded = 0;
     final MemoryStore? memory = _memory;
     if (memory != null) {
-      for (final MapEntry<String, MemoryEntry> entry in memory.snapshot(
+      for (final MemoryEntry entry in memory.snapshot(
         prefix,
         prefix == null ? null : MemoryStore.prefixUpperBound(prefix),
         now: now,
@@ -1337,39 +1337,109 @@ final class ReaxDB {
     String endKey, {
     int? limit,
     bool reverse = false,
-  }) => scan<T>(
-    startKey: startKey,
-    endKey: endKey,
-    limit: limit,
-    reverse: reverse,
-  ).toList();
+  }) async => _memory != null
+      ? scanSync<T>(
+          startKey: startKey,
+          endKey: endKey,
+          limit: limit,
+          reverse: reverse,
+        ).toList()
+      : scan<T>(
+          startKey: startKey,
+          endKey: endKey,
+          limit: limit,
+          reverse: reverse,
+        ).toList();
+
+  /// [scan] without waiting: the entries straight from memory.
+  ///
+  /// ```dart
+  /// for (final entry in db.scanSync<Map<String, dynamic>>()) {
+  ///   print('${entry.key}: ${entry.value['name']}');
+  /// }
+  /// ```
+  ///
+  /// Entries are read as the loop reaches them, so stopping early costs
+  /// nothing. Writing to the database inside the loop is fine: entries not
+  /// reached yet are found as they are then. For the entries of one moment
+  /// use `scanSync().toList()`, or [scan].
+  ///
+  /// Like [getSync], it is only available when the database keeps every
+  /// value in memory (`ReaxDB.open(keepInMemory: true)`); otherwise it
+  /// throws [UnsupportedApiException].
+  Iterable<ReaxEntry<T>> scanSync<T>({
+    String? startKey,
+    String? endKey,
+    int? limit,
+    bool reverse = false,
+  }) {
+    _ensureOpen();
+    final MemoryStore memory = _memoryFor('scanSync', 'scan');
+    if (startKey != null) _checkKey(startKey);
+    if (endKey != null) _checkKey(endKey);
+    return _entriesNow<T>(memory, startKey, endKey, limit, reverse);
+  }
+
+  /// [scanPrefix] without waiting: the entries whose key starts with
+  /// [prefix], straight from memory. See [scanSync].
+  Iterable<ReaxEntry<T>> scanPrefixSync<T>(
+    String prefix, {
+    int? limit,
+    bool reverse = false,
+  }) {
+    _ensureOpen();
+    final MemoryStore memory = _memoryFor('scanPrefixSync', 'scanPrefix');
+    _checkKey(prefix);
+    return _entriesNow<T>(
+      memory,
+      prefix,
+      MemoryStore.prefixUpperBound(prefix),
+      limit,
+      reverse,
+    );
+  }
+
+  MemoryStore _memoryFor(String method, String instead) =>
+      _memory ??
+      (throw UnsupportedApiException(
+        '$method needs a database opened with keepInMemory: true. Use '
+        '$instead, which works in both modes.',
+      ));
+
+  static Iterable<ReaxEntry<T>> _entriesNow<T>(
+    MemoryStore memory,
+    String? start,
+    String? end,
+    int? limit,
+    bool reverse,
+  ) {
+    final Iterable<ReaxEntry<T>> entries = memory
+        .entries(start, end, reverse: reverse)
+        .map(_entryOf<T>);
+    return limit == null ? entries : entries.take(max(0, limit));
+  }
+
+  /// The entries as they are now, like a storage engine scan.
+  static Iterable<ReaxEntry<T>> _entriesOf<T>(
+    MemoryStore memory,
+    String? start,
+    String? end,
+    int? limit,
+    bool reverse,
+  ) => memory
+      .snapshot(start, end, now: DateTime.now(), reverse: reverse, limit: limit)
+      .map(_entryOf<T>);
+
+  static ReaxEntry<T> _entryOf<T>(MemoryEntry entry) => ReaxEntry<T>(
+    key: entry.key,
+    value: _castEntry<T>(entry.key, shareValue(entry.value)),
+    expiresAt: entry.expiresAt,
+  );
 
   /// First byte of the user key space; everything below it is reserved.
   static final Uint8List _userKeySpaceStart = Uint8List.fromList(const <int>[
     0x01,
   ]);
-
-  Stream<ReaxEntry<T>> _memoryScan<T>(
-    String? start,
-    String? end,
-    int? limit,
-    bool reverse,
-  ) async* {
-    // A snapshot taken when the scan starts, like a storage engine scan.
-    for (final MapEntry<String, MemoryEntry> entry in _memory!.snapshot(
-      start,
-      end,
-      now: DateTime.now(),
-      reverse: reverse,
-      limit: limit,
-    )) {
-      yield ReaxEntry<T>(
-        key: entry.key,
-        value: _castEntry<T>(entry.key, copyValue(entry.value.value)),
-        expiresAt: entry.value.expiresAt,
-      );
-    }
-  }
 
   Stream<ReaxEntry<T>> _scanRange<T>(
     Uint8List start,
@@ -2794,6 +2864,7 @@ final class _FacadeDocumentStore implements DocumentStore {
   @override
   bool visitDocumentsNow(
     String collection,
+    bool Function(Map<String, dynamic> document) test,
     bool Function(DocumentRecord record) visit,
   ) {
     final MemoryStore? memory = _db._memory;
@@ -2801,14 +2872,14 @@ final class _FacadeDocumentStore implements DocumentStore {
     _db._ensureOpen();
     final String prefix = '$collection:';
     memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), DateTime.now(), (
-      String key,
       MemoryEntry entry,
     ) {
       final Object? value = entry.value;
       return value is! Map<String, dynamic> ||
+          !test(value) ||
           visit(
             DocumentRecord.fromKey(
-              key,
+              entry.key,
               prefix.length,
               value,
               expiresAt: entry.expiresAt,
@@ -2816,6 +2887,33 @@ final class _FacadeDocumentStore implements DocumentStore {
           );
     });
     return true;
+  }
+
+  @override
+  bool walkDocumentsNow(
+    String collection,
+    bool Function(Map<String, dynamic> document) visit,
+  ) {
+    final MemoryStore? memory = _db._memory;
+    if (memory == null) return false;
+    _db._ensureOpen();
+    final String prefix = '$collection:';
+    memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), DateTime.now(), (
+      MemoryEntry entry,
+    ) {
+      final Object? value = entry.value;
+      return value is! Map<String, dynamic> || visit(value);
+    });
+    return true;
+  }
+
+  @override
+  int? sizeNow(String collection) {
+    final String prefix = '$collection:';
+    return _db._memory?.countBetween(
+      prefix,
+      MemoryStore.prefixUpperBound(prefix),
+    );
   }
 
   @override
@@ -2839,7 +2937,7 @@ final class _FacadeDocumentStore implements DocumentStore {
   @override
   Stream<List<DocumentRecord>> scanDocuments(String collection) async* {
     final List<DocumentRecord> now = <DocumentRecord>[];
-    if (visitDocumentsNow(collection, (DocumentRecord record) {
+    if (visitDocumentsNow(collection, (_) => true, (DocumentRecord record) {
       now.add(record);
       return true;
     })) {
@@ -2880,7 +2978,7 @@ final class _FacadeDocumentStore implements DocumentStore {
     if (memory != null) {
       _db._ensureOpen();
       final String prefix = '$collection:';
-      memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), now, (_, _) {
+      memory.walk(prefix, MemoryStore.prefixUpperBound(prefix), now, (_) {
         count++;
         return true;
       });

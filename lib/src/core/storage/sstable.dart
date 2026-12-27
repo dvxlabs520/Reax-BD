@@ -33,6 +33,7 @@ import 'package:path/path.dart' as p;
 import '../errors/exceptions.dart';
 import '../platform/native_io.dart';
 import '../util/byte_key.dart';
+import '../util/byte_writer.dart';
 import '../util/record_codec.dart';
 import '../util/varint.dart';
 import 'bloom_filter.dart';
@@ -300,27 +301,41 @@ final class SSTable {
       throw ArgumentError('Cannot create an empty SSTable');
     }
     final tmpPath = '$filePath.tmp';
-    final buf = BytesBuilder(copy: false);
-    RecordCodec.writeFileHeader(buf, magic, formatVersion);
+    final header = BytesBuilder(copy: false);
+    RecordCodec.writeFileHeader(header, magic, formatVersion);
+    var room = 0;
+    for (final e in entries) {
+      // Twice the key: in its record and in the index.
+      room += 40 + 2 * e.key.length + (e.value?.length ?? 0);
+    }
+    final buf = ByteWriter(room + room ~/ 64 + 1024)..add(header.takeBytes());
 
     final bloom = BloomFilter(
       expectedEntries: entries.length,
       falsePositiveRate: bloomFalsePositiveRate,
     );
-    final index = BytesBuilder(copy: false);
+    final index = ByteWriter(16 * 1024);
     for (final e in entries) {
-      final payload = BytesBuilder(copy: false);
-      payload.addByte(e.isTombstone ? _flagTombstone : 0);
-      Varint.write(payload, e.key.length);
-      payload.add(e.key);
-      if (!e.isTombstone) payload.add(e.value!);
+      final key = e.key;
+      final value = e.value;
       final offset = buf.length;
-      RecordCodec.writeRecord(buf, payload.takeBytes());
-      Varint.write(index, e.key.length);
-      index.add(e.key);
-      Varint.write(index, offset);
-      Varint.write(index, buf.length - offset);
-      bloom.add(e.key);
+      RecordCodec.writeFrame(
+        buf,
+        1 + Varint.sizeOf(key.length) + key.length + (value?.length ?? 0),
+        (out) {
+          out
+            ..addByte(value == null ? _flagTombstone : 0)
+            ..addVarint(key.length)
+            ..add(key);
+          if (value != null) out.add(value);
+        },
+      );
+      index
+        ..addVarint(key.length)
+        ..add(key)
+        ..addVarint(offset)
+        ..addVarint(buf.length - offset);
+      bloom.add(key);
     }
 
     final metaOffset = buf.length;
@@ -336,7 +351,8 @@ final class SSTable {
     Varint.write(meta, bloomBytes.length);
     meta.add(bloomBytes);
     meta.add(index.takeBytes());
-    RecordCodec.writeRecord(buf, meta.takeBytes());
+    final metaBytes = meta.takeBytes();
+    RecordCodec.writeFrame(buf, metaBytes.length, (out) => out.add(metaBytes));
     final metaLength = buf.length - metaOffset;
 
     final footer = ByteData(_footerSize)

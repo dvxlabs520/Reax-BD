@@ -74,15 +74,28 @@ abstract interface class DocumentStore {
   /// whatever it hands to a caller, and never changes what it reads.
   bool get sharesDocuments;
 
-  /// Calls [visit] with every live document of [collection] in key order,
-  /// synchronously, until it returns false. Returns false, without calling
-  /// [visit], when this store can only stream them ([scanDocuments]).
+  /// Calls [visit] with every live document of [collection] that passes
+  /// [test], in key order, synchronously, until it returns false. Returns
+  /// false, without calling anything, when this store can only stream them
+  /// ([scanDocuments]).
   ///
-  /// [visit] must not await: the walk sees the store as it is right now.
+  /// Neither may await: the walk sees the store as it is right now.
   bool visitDocumentsNow(
     String collection,
+    bool Function(Map<String, dynamic> document) test,
     bool Function(DocumentRecord record) visit,
   );
+
+  /// [visitDocumentsNow] of every document, for a caller that needs nothing
+  /// but the documents.
+  bool walkDocumentsNow(
+    String collection,
+    bool Function(Map<String, dynamic> document) visit,
+  );
+
+  /// About how many entries [collection] has, at once, when this store can
+  /// hand them over synchronously ([visitDocumentsNow]); null otherwise.
+  int? sizeNow(String collection);
 
   /// The live documents of [ids], synchronously, or null when this store
   /// can only load them asynchronously ([getDocuments]).

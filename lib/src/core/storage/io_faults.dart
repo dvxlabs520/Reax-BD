@@ -65,6 +65,11 @@ abstract final class IoFaults {
     if (h != null && h(op, path, 0) != null) throw _failure(op, path);
   }
 
+  /// Up to this many bytes are handed to the operating system directly.
+  /// It only copies them, in a couple of microseconds: sending them to
+  /// another thread and waiting for the answer takes longer.
+  static const int _smallWrite = 16 * 1024;
+
   /// Writes [bytes] to [raf], honoring the hook for [op].
   static Future<void> write(
     RandomAccessFile raf,
@@ -81,6 +86,10 @@ abstract final class IoFaults {
         throw _failure(op, path);
       }
     }
-    await raf.writeFrom(bytes);
+    if (bytes.length <= _smallWrite) {
+      raf.writeFromSync(bytes);
+    } else {
+      await raf.writeFrom(bytes);
+    }
   }
 }

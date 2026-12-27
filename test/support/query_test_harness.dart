@@ -171,8 +171,18 @@ final class PipelineDocumentStore implements DocumentStore {
   bool get sharesDocuments => false;
 
   @override
+  int? sizeNow(String collection) => null;
+
+  @override
+  bool walkDocumentsNow(
+    String collection,
+    bool Function(Map<String, dynamic> document) visit,
+  ) => false;
+
+  @override
   bool visitDocumentsNow(
     String collection,
+    bool Function(Map<String, dynamic> document) test,
     bool Function(DocumentRecord record) visit,
   ) => false;
 

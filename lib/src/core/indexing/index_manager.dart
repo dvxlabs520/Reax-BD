@@ -571,6 +571,19 @@ final class IndexManager {
     return plans == null ? null : _execute(plans, chunkSize, expected);
   }
 
+  /// Whether [candidateIdChunks] gives the documents in the order of their
+  /// ids: when all of them have the same values in the index it uses.
+  bool readsInIdOrder(
+    String collection,
+    List<QueryCondition> conditions, {
+    List<List<QueryFilter>> anyOf = const <List<QueryFilter>>[],
+  }) {
+    final List<_IndexPlan>? plans = _plans(collection, conditions, anyOf);
+    if (plans == null || plans.length != 1) return false;
+    final _IndexPlan plan = plans.single;
+    return plan.eqValues.length == plan.definition.fields.length;
+  }
+
   /// The index scans that between them reach every document that satisfies
   /// [conditions] and [anyOf], or null when indexes cannot do it.
   List<_IndexPlan>? _plans(

@@ -86,14 +86,16 @@ void main() {
       for (final String key in values.keys) {
         final Object? fromMemory = await memory.get<Object>(key);
         final Object? fromDisk = await disk.get<Object>(key);
-        // In a browser jsonDecode has a map class of its own.
-        if (fromDisk is! Map) {
+        // Maps and lists have a class of their own, but not another type.
+        if (fromDisk is! Map && (fromDisk is! List || fromDisk is Uint8List)) {
           expect(fromMemory.runtimeType, fromDisk.runtimeType, reason: key);
         }
         expect(
           fromMemory is Map<String, dynamic>,
           fromDisk is Map<String, dynamic>,
         );
+        expect(fromMemory is List<dynamic>, fromDisk is List<dynamic>);
+        expect(fromMemory is List<int>, fromDisk is List<int>);
         expect(fromMemory, fromDisk, reason: key);
       }
     });
@@ -300,7 +302,7 @@ void main() {
           expect(
             store
                 .snapshot(start, end, now: now, reverse: reverse, limit: limit)
-                .map((MapEntry<String, MemoryEntry> e) => e.key)
+                .map((MemoryEntry e) => e.key)
                 .toList(),
             expected(start, end, reverse, limit),
             reason: 'start=$start end=$end reverse=$reverse limit=$limit',

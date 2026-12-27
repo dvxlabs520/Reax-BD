@@ -8,29 +8,51 @@ library;
 import 'dart:typed_data';
 
 import '../errors/exceptions.dart';
+import 'byte_writer.dart';
 import 'varint.dart';
 
 /// CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320).
 abstract final class Crc32 {
-  static final Uint32List _table = _buildTable();
+  /// Eight tables, one after the other. The first is the usual one; entry
+  /// `b` of table `k` is the checksum of byte `b` followed by `k` zeros.
+  static final Uint32List _tables = _buildTables();
 
-  static Uint32List _buildTable() {
-    final table = Uint32List(256);
+  static Uint32List _buildTables() {
+    final tables = Uint32List(8 * 256);
     for (var i = 0; i < 256; i++) {
       var c = i;
       for (var k = 0; k < 8; k++) {
         c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
       }
-      table[i] = c;
+      tables[i] = c;
     }
-    return table;
+    for (var i = 256; i < tables.length; i++) {
+      final c = tables[i - 256];
+      tables[i] = tables[c & 0xff] ^ (c >> 8);
+    }
+    return tables;
   }
 
-  /// Computes the CRC-32 checksum of [bytes].
-  static int compute(Uint8List bytes) {
+  /// Computes the CRC-32 checksum of [bytes], or of `[start, end)` of them.
+  static int compute(Uint8List bytes, [int start = 0, int? end]) {
+    final t = _tables;
+    final stop = RangeError.checkValidRange(start, end, bytes.length);
     var crc = 0xFFFFFFFF;
-    for (var i = 0; i < bytes.length; i++) {
-      crc = _table[(crc ^ bytes[i]) & 0xff] ^ (crc >> 8);
+    var i = start;
+    // Eight bytes at a time ("slicing-by-8").
+    for (final last = stop - 8; i <= last; i += 8) {
+      crc =
+          t[0x700 + ((crc ^ bytes[i]) & 0xff)] ^
+          t[0x600 + (((crc >> 8) ^ bytes[i + 1]) & 0xff)] ^
+          t[0x500 + (((crc >> 16) ^ bytes[i + 2]) & 0xff)] ^
+          t[0x400 + (((crc >> 24) ^ bytes[i + 3]) & 0xff)] ^
+          t[0x300 + bytes[i + 4]] ^
+          t[0x200 + bytes[i + 5]] ^
+          t[0x100 + bytes[i + 6]] ^
+          t[bytes[i + 7]];
+    }
+    for (; i < stop; i++) {
+      crc = t[(crc ^ bytes[i]) & 0xff] ^ (crc >> 8);
     }
     return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
   }
@@ -124,6 +146,23 @@ abstract final class RecordCodec {
     out.add(crc.buffer.asUint8List());
     Varint.write(out, payload.length);
     out.add(payload);
+  }
+
+  /// Appends one framed record to [out], whose payload of [length] bytes is
+  /// written by [write] straight into it.
+  static void writeFrame(
+    ByteWriter out,
+    int length,
+    void Function(ByteWriter out) write,
+  ) {
+    out.ensure(4 + Varint.maxBytes + length);
+    final crcAt = out.length;
+    out.length = crcAt + 4;
+    out.addVarint(length);
+    final start = out.length;
+    write(out);
+    assert(out.length == start + length, 'A payload of another length');
+    out.setUint32(crcAt, Crc32.compute(out.buffer, start, out.length));
   }
 
   /// Encodes one framed record as a standalone byte list.
