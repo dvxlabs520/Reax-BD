@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 /// isolate that builds tables can: when it removes a file halfway, the copy
 /// starts over.
 void copyAsKilled(String from, String to) {
-  while (true) {
+  for (int attempt = 1; ; attempt++) {
     final Directory target = Directory(to)..createSync(recursive: true);
     try {
       for (final FileSystemEntity e in Directory(
@@ -27,6 +27,7 @@ void copyAsKilled(String from, String to) {
       }
       return;
     } on PathNotFoundException {
+      if (attempt == 1000) rethrow;
       target.deleteSync(recursive: true);
     }
   }

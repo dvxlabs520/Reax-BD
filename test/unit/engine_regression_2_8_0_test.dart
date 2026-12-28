@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -283,6 +284,20 @@ void main() {
     await engine.close();
   });
 
+  test('open files can be counted', () {
+    final int before = _descriptors();
+    final List<RandomAccessFile> files = <RandomAccessFile>[
+      for (int i = 0; i < 300; i++)
+        File(at('file $i')).openSync(mode: FileMode.write),
+    ];
+    // Other suites open and close files of this process meanwhile.
+    expect(_descriptors(), greaterThan(before + 200));
+    for (final RandomAccessFile file in files) {
+      file.closeSync();
+    }
+    expect(_descriptors(), lessThan(before + 100));
+  }, testOn: 'mac-os || linux');
+
   test('a failed open releases its files', () async {
     final LsmStorageEngine engine = await LsmStorageEngine.open(
       directory: at('db'),
@@ -297,26 +312,14 @@ void main() {
     final Uint8List bytes = first.readAsBytesSync();
     bytes[60] ^= 1;
     first.writeAsBytesSync(bytes);
-    // Other suites open and close files of this process meanwhile, which can
-    // make the listing itself fail.
-    int descriptors() {
-      while (true) {
-        try {
-          return Directory('/dev/fd').listSync().length;
-        } on FileSystemException {
-          continue;
-        }
-      }
-    }
-
-    final int before = descriptors();
+    final int before = _descriptors();
     for (int i = 0; i < 200; i++) {
       await expectLater(
         LsmStorageEngine.open(directory: copy),
         throwsA(isA<CorruptionException>()),
       );
     }
-    expect(descriptors(), lessThan(before + 100));
+    expect(_descriptors(), lessThan(before + 100));
   }, testOn: 'mac-os || linux');
 
   test('a lock file that cannot be opened stops the open', () async {
@@ -397,6 +400,21 @@ void main() {
     expect(again, isNonNegative);
     io.unlock(again);
   }, testOn: 'mac-os || linux');
+}
+
+/// How many files this process has open. Asks for each number, because
+/// listing `/dev/fd` fails on some machines.
+int _descriptors() {
+  final int Function(int, int) fcntl = DynamicLibrary.process()
+      .lookupFunction<Int32 Function(Int32, Int32), int Function(int, int)>(
+        'fcntl',
+      );
+  const int getFlags = 1; // F_GETFD, on macOS and Linux.
+  int open = 0;
+  for (int fd = 0; fd < 8192; fd++) {
+    if (fcntl(fd, getFlags) != -1) open++;
+  }
+  return open;
 }
 
 Future<bool> _canOpen(File file) async {
