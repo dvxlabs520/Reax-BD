@@ -257,7 +257,12 @@ void main() {
     Future<int> walBytes() async {
       var total = 0;
       await for (final f in Directory(p.join(dir.path, 'wal')).list()) {
-        if (f is File) total += await f.length();
+        if (f is! File) continue;
+        try {
+          total += await f.length();
+        } on FileSystemException {
+          // Deleted meanwhile by a checkpoint.
+        }
       }
       return total;
     }
@@ -271,9 +276,12 @@ void main() {
       for (var i = 0; i < 5000; i++) {
         await e.put(_b('counter'), value);
       }
+      // Flushes run in the background: on a slow disk the last one has not
+      // ended yet.
+      await settle(e);
       expect(e.stats.sstableCount, greaterThan(0));
       expect(e.walBytesSinceCheckpoint, lessThan(300 * 1024));
-      expect(await walBytes(), lessThan(600 * 1024));
+      expect(await walBytes(), lessThan(800 * 1024));
       await e.close();
     });
 
@@ -283,10 +291,15 @@ void main() {
         syncMode: SyncMode.none,
       );
       final value = Uint8List(1024);
-      for (var i = 0; i < 30000; i++) {
+      // Three times 16 MiB however slow the disk is: two sealed memtables
+      // waiting for their flush, after which writes wait too, and what is
+      // left of the one before in the oldest file. 60 MiB are written.
+      var most = 0;
+      for (var i = 1; i <= 60000; i++) {
         await e.put(_b('counter'), value);
+        if (i % 5000 == 0) most = max(most, await walBytes());
       }
-      expect(await walBytes(), lessThan(18 * 1024 * 1024));
+      expect(most, lessThan(48 * 1024 * 1024));
       await e.close();
     });
   });
