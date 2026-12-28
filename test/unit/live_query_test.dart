@@ -45,10 +45,19 @@ void main() {
       Future<void> settle() async {
         // A read is answered after everything sent before it, and then the
         // answer of a run started by the last write needs a turn as well.
-        for (int i = 0; i < 6; i++) {
-          await db.get<Object>('settle');
-          await Future<void>.delayed(const Duration(milliseconds: 5));
+        Future<void> turns() async {
+          for (int i = 0; i < 6; i++) {
+            await db.get<Object>('settle');
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
         }
+
+        final Stopwatch watch = Stopwatch()..start();
+        await turns();
+        // A query that took long rests as long before it runs again, which
+        // on a slow machine is more than those turns.
+        await Future<void>.delayed(watch.elapsed);
+        await turns();
       }
 
       for (int seed = 1; seed <= 6; seed++) {
@@ -398,6 +407,16 @@ void main() {
       store: store,
       observe: hub.observe,
     ).whereEquals('a', 1).watch().listen(seen.add);
+    // However slow the machine is: a run that takes long is followed by a
+    // rest of the same length.
+    Future<void> results(int count) async {
+      final Stopwatch watch = Stopwatch()..start();
+      while (seen.length < count && watch.elapsed.inSeconds < 20) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(seen, hasLength(count));
+    }
+
     void write(int value) {
       store.value = value;
       hub.publish(
@@ -410,18 +429,19 @@ void main() {
       );
     }
 
-    await Future<void>.delayed(const Duration(milliseconds: 5));
-    expect(seen, <_Docs>[<Map<String, dynamic>>[]]);
+    await results(1);
+    expect(seen.single, isEmpty);
 
     // The next run reads the document with a: 1. Before the run ends the
     // document becomes one that does not match, as the last results it is
     // compared with say it did not before either.
     store.gate = Completer<void>();
+    store.read = Completer<void>();
     write(1);
-    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await store.read!.future;
     write(2);
     store.gate!.complete();
-    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await results(3);
     expect(seen[1], hasLength(1));
     expect(seen.last, isEmpty);
     await listener.cancel();
@@ -476,6 +496,9 @@ class _SlowStore extends _NoStore {
   int value = 1;
   Completer<void>? gate;
 
+  /// Completed when the document has been read.
+  Completer<void>? read;
+
   @override
   bool get sharesDocuments => false;
 
@@ -500,6 +523,9 @@ class _SlowStore extends _NoStore {
     yield <DocumentRecord>[
       DocumentRecord('1', <String, dynamic>{'a': value}),
     ];
+    if (read case final Completer<void> read? when !read.isCompleted) {
+      read.complete();
+    }
     await gate?.future;
   }
 }
