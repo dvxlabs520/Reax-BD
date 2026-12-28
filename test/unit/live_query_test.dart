@@ -17,6 +17,15 @@ import '../support/temp_dir.dart';
 
 typedef _Docs = List<Map<String, dynamic>>;
 
+/// Waits until [done], however slow the machine is. What is checked next
+/// tells what is wrong when that never happens.
+Future<void> _until(bool Function() done) async {
+  final Stopwatch watch = Stopwatch()..start();
+  while (!done() && watch.elapsed.inSeconds < 20) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
 void main() {
   for (final (String name, bool memory, bool background)
       in <(String, bool, bool)>[
@@ -42,22 +51,14 @@ void main() {
         await deleteTempDirectory(root);
       });
 
+      /// Time for updates that should not come. What should come is waited
+      /// for with [_until]: a query that took long rests as long before it
+      /// runs again, so there is no telling when that is.
       Future<void> settle() async {
-        // A read is answered after everything sent before it, and then the
-        // answer of a run started by the last write needs a turn as well.
-        Future<void> turns() async {
-          for (int i = 0; i < 6; i++) {
-            await db.get<Object>('settle');
-            await Future<void>.delayed(const Duration(milliseconds: 5));
-          }
+        for (int i = 0; i < 6; i++) {
+          await db.get<Object>('settle');
+          await Future<void>.delayed(const Duration(milliseconds: 5));
         }
-
-        final Stopwatch watch = Stopwatch()..start();
-        await turns();
-        // A query that took long rests as long before it runs again, which
-        // on a slow machine is more than those turns.
-        await Future<void>.delayed(watch.elapsed);
-        await turns();
       }
 
       for (int seed = 1; seed <= 6; seed++) {
@@ -156,13 +157,10 @@ void main() {
             if (listener.isPaused) listener.resume();
           }
           await Future.wait(writes);
-          await settle();
           for (int i = 0; i < queries.length; i++) {
-            expect(
-              jsonEncode(latest[i]),
-              jsonEncode(await queries[i].find()),
-              reason: 'query $i',
-            );
+            final String found = jsonEncode(await queries[i].find());
+            await _until(() => jsonEncode(latest[i]) == found);
+            expect(jsonEncode(latest[i]), found, reason: 'query $i');
           }
           for (final StreamSubscription<_Docs> listener in listeners) {
             await listener.cancel();
@@ -181,7 +179,7 @@ void main() {
             .whereGreaterThan('age', 18)
             .watch()
             .listen((_Docs docs) => sizes.add(docs.length));
-        await settle();
+        await _until(() => sizes.isNotEmpty);
         expect(sizes, <int>[1]);
         await db.put('u:2', <String, dynamic>{'age': 11});
         await db.put('u:3', <String, dynamic>{'age': 12});
@@ -191,13 +189,13 @@ void main() {
         await settle();
         expect(sizes, <int>[1]);
         await db.put('u:3', <String, dynamic>{'age': 19});
-        await settle();
+        await _until(() => sizes.length >= 2);
         expect(sizes, <int>[1, 2]);
         await db.put('u:1', <String, dynamic>{'age': 1});
-        await settle();
+        await _until(() => sizes.length >= 3);
         expect(sizes, <int>[1, 2, 1]);
         await db.delete('u:3');
-        await settle();
+        await _until(() => sizes.length >= 4);
         expect(sizes, <int>[1, 2, 1, 0]);
         await listener.cancel();
       });
@@ -208,11 +206,11 @@ void main() {
             .query('u')
             .watch()
             .listen((_Docs docs) => sizes.add(docs.length));
-        await settle();
+        await _until(() => sizes.isNotEmpty);
         await db.putBatch(<String, Object?>{
           for (int i = 0; i < 500; i++) 'u:$i': <String, dynamic>{'n': i},
         });
-        await settle();
+        await _until(() => sizes.last == 500);
         expect(sizes.first, 0);
         expect(sizes.last, 500);
         expect(sizes.toSet(), <int>{0, 500});
@@ -229,12 +227,12 @@ void main() {
         expect(updates.current, hasLength(1));
         await db.put('u:2', <String, dynamic>{
           'n': 2,
-        }, ttl: const Duration(milliseconds: 400));
+        }, ttl: const Duration(seconds: 2));
         expect(await updates.moveNext(), isTrue);
         expect(updates.current, hasLength(2));
         // Nothing is written from here on.
         expect(
-          await updates.moveNext().timeout(const Duration(seconds: 5)),
+          await updates.moveNext().timeout(const Duration(seconds: 20)),
           isTrue,
         );
         expect(updates.current, hasLength(1));
@@ -260,7 +258,7 @@ void main() {
             .query('u')
             .watch()
             .listen((_Docs docs) => seen.add(docs.length));
-        await settle();
+        await _until(() => seen.isNotEmpty);
         listener.pause();
         for (int i = 0; i < 20; i++) {
           await db.put('u:$i', <String, dynamic>{'n': i});
@@ -268,7 +266,7 @@ void main() {
         await settle();
         expect(seen, <int>[0]);
         listener.resume();
-        await settle();
+        await _until(() => seen.length >= 2);
         expect(seen, <int>[0, 20]);
         await listener.cancel();
       });
@@ -327,10 +325,10 @@ void main() {
             .where('age', QueryOperator.between, 'not a pair')
             .watch()
             .listen(got.add, onError: got.add);
-        await settle();
+        await _until(() => got.isNotEmpty);
         expect(got.single, isA<QueryException>());
         await db.delete('u:1');
-        await settle();
+        await _until(() => got.length >= 2);
         expect(got.last, isEmpty);
         await listener.cancel();
       });
@@ -353,11 +351,11 @@ void main() {
               (QueryBuilder q) => q.whereGreaterThan('age', 18).orderBy('age'),
             )
             .listen(seen.add);
-        await settle();
+        await _until(() => seen.isNotEmpty);
         await ages.put('a', 30);
-        await settle();
+        await _until(() => seen.length >= 2);
         await ages.put('b', 20);
-        await settle();
+        await _until(() => seen.length >= 3);
         expect(seen, <List<int>>[
           <int>[],
           <int>[30],
@@ -384,7 +382,7 @@ void main() {
         late.listen((_) {}, onError: errors.add, onDone: () => ended++);
         unawaited(db.put('u:2', <String, dynamic>{'age': 2}));
         await db.close();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await _until(() => ended >= 4);
         expect(errors, isEmpty);
         expect(ended, 4);
         await expectLater(
@@ -407,13 +405,8 @@ void main() {
       store: store,
       observe: hub.observe,
     ).whereEquals('a', 1).watch().listen(seen.add);
-    // However slow the machine is: a run that takes long is followed by a
-    // rest of the same length.
     Future<void> results(int count) async {
-      final Stopwatch watch = Stopwatch()..start();
-      while (seen.length < count && watch.elapsed.inSeconds < 20) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
+      await _until(() => seen.length >= count);
       expect(seen, hasLength(count));
     }
 
@@ -440,6 +433,8 @@ void main() {
     write(1);
     await store.read!.future;
     write(2);
+    // Long enough for the query to rest before it runs again.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
     store.gate!.complete();
     await results(3);
     expect(seen[1], hasLength(1));
