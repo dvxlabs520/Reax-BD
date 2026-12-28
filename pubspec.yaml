@@ -1,6 +1,6 @@
 name: reaxdb_dart
 description: "Hive alternative that never loses a write: pure Dart NoSQL database for Flutter with queries, indexes, transactions, AES-256 encryption and one-call migration from Hive."
-version: 2.8.1
+version: 2.8.2
 homepage: https://github.com/dvxlabs520/Reax-BD
 repository: https://github.com/dvxlabs520/Reax-BD
 issue_tracker: https://github.com/dvxlabs520/Reax-BD/issues
@@ -31,13 +31,13 @@ environment:
 dependencies:
   path: ^1.8.3
   crypto: ^3.0.3
-  # PointyCastle provides PBKDF2 and AES-256-GCM in pure Dart.
-  pointycastle: ^4.0.0
 
 dev_dependencies:
   test: ^1.31.0
   lints: ^6.0.0
   hive_ce: ^2.22.0
+  # The reference the encryption is compared with.
+  pointycastle: ^4.0.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

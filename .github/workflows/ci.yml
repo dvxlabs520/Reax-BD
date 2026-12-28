@@ -55,6 +55,29 @@ jobs:
           flutter pub get
           flutter analyze
 
+  # What pub.dev will say about the package, measured with its own tool:
+  # anything less than every point fails.
+  score:
+    name: pub.dev score
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.4'
+          cache: true
+
+      - name: Install what reads the screenshots
+        run: sudo apt-get update && sudo apt-get install -y webp
+
+      - name: Score
+        run: |
+          dart pub global activate pana
+          dart pub global run pana --no-warning --exit-code-threshold 0 .
+
   # The same tests in a real browser, on IndexedDB, compiled both ways a
   # Flutter web app can be.
   web:

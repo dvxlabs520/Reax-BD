@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.2] - 2026-12-28
+
+### Fixed
+
+- pub.dev did not count the package as ready for WebAssembly, although it runs
+  there: `pointycastle`, which did the encryption, imports a library that
+  WebAssembly does not have. ReaxDB now has its own AES-256 and PBKDF2, tested
+  against the published vectors and against `pointycastle`, and does not
+  depend on it any more. Keys and files are byte for byte the same.
+
+### Faster
+
+- The key of a passphrase is derived about ten times faster, and AES itself is
+  about five times faster.
+
 ## [2.8.1] - 2026-12-27
 
 Faster where Hive was still ahead: batches, durable writes, and queries and

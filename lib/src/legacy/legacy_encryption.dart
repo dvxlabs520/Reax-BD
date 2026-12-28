@@ -25,8 +25,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:pointycastle/export.dart';
 
+import '../core/encryption/aes_gcm.dart';
 import '../core/errors/exceptions.dart';
 
 /// The cipher a ReaxDB 1.x database was written with.
@@ -48,7 +48,8 @@ enum LegacyEncryptionMode {
 
 /// Decrypts values written by ReaxDB 1.x. Read-only by design.
 final class LegacyDecryptor {
-  LegacyDecryptor._(this.mode, this._xorKey, this._aesKey);
+  LegacyDecryptor._(this.mode, this._xorKey, Uint8List? aesKey)
+    : _aes = aesKey == null ? null : AesGcm(aesKey);
 
   /// A decryptor for a plaintext 1.x database; [decrypt] returns its input.
   factory LegacyDecryptor.none() =>
@@ -111,7 +112,7 @@ final class LegacyDecryptor {
   final LegacyEncryptionMode mode;
 
   final Uint8List? _xorKey;
-  final Uint8List? _aesKey;
+  final AesGcm? _aes;
 
   /// The hardcoded salt ReaxDB 1.x mixed into every AES key derivation.
   static const String aesSalt = 'ReaxDB_Salt_v1_2025';
@@ -190,19 +191,17 @@ final class LegacyDecryptor {
     }
     final Uint8List iv = Uint8List.sublistView(data, 0, aesIvLength);
     final Uint8List body = Uint8List.sublistView(data, aesIvLength);
-    final GCMBlockCipher cipher = GCMBlockCipher(AESEngine());
-    cipher.init(
-      false,
-      AEADParameters(KeyParameter(_aesKey!), 128, iv, Uint8List(0)),
+    final Uint8List? plaintext = _aes!.open(
+      nonce: iv,
+      associatedData: Uint8List(0),
+      sealed: body,
     );
-    try {
-      return cipher.process(body);
-    } on Object catch (error) {
-      throw EncryptionException(
+    if (plaintext == null) {
+      throw const EncryptionException(
         'ReaxDB 1.x AES-256-GCM record failed to decrypt; the legacy '
         'encryption key is wrong or the record is damaged',
-        cause: error,
       );
     }
+    return plaintext;
   }
 }

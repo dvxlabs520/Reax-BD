@@ -3,24 +3,18 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart' show AESEngine, KeyParameter;
+import 'aes_block.dart';
 
 /// Seals and opens values with one AES-256 key, 96-bit nonces and 128-bit
 /// tags.
 ///
-/// The block cipher is `package:pointycastle`'s. Its GCM mode expands the key
-/// again for every value and authenticates one bit at a time, which made it
-/// take most of the time of an encrypted database. This does the first once
-/// and the second a byte at a time, with a table made from the key, and gives
-/// the same bytes. Like the cipher's own tables, it is not meant to resist an
-/// attacker who can time memory accesses inside this process.
+/// The key is expanded once, and values are authenticated a byte at a time
+/// with a table made from it. Like the tables of the block cipher, it is not
+/// meant to resist an attacker who can time memory accesses inside this
+/// process.
 final class AesGcm {
   /// Prepares [key], 32 bytes long. The list is not kept.
-  AesGcm(Uint8List key) {
-    if (key.length != 32) {
-      throw ArgumentError.value(key.length, 'key.length', 'must be 32');
-    }
-    _aes.init(true, KeyParameter(Uint8List.fromList(key)));
+  AesGcm(Uint8List key) : _aes = Aes256(key) {
     _makeTable();
   }
 
@@ -32,7 +26,7 @@ final class AesGcm {
 
   static const int _blockLength = 16;
 
-  final AESEngine _aes = AESEngine();
+  final Aes256 _aes;
 
   /// `b * H` for every byte `b`, four 32-bit words each, where `H` is the
   /// hash key.
@@ -117,7 +111,7 @@ final class AesGcm {
         counter[i] = next;
         if (next != 0) break;
       }
-      _aes.processBlock(counter, 0, pad, 0);
+      _aes.encrypt(counter, 0, pad, 0);
       final int left = length - done;
       final int n = left < _blockLength ? left : _blockLength;
       for (int i = 0; i < n; i++) {
@@ -144,7 +138,7 @@ final class AesGcm {
     _h3 ^= (length * 8) & 0xFFFFFFFF;
     _multiply();
     _start(nonce);
-    _aes.processBlock(_counter, 0, _tag, 0);
+    _aes.encrypt(_counter, 0, _tag, 0);
     _xorWord(_tag, 0, _h0);
     _xorWord(_tag, 4, _h1);
     _xorWord(_tag, 8, _h2);
@@ -221,7 +215,7 @@ final class AesGcm {
   /// `x^128 = x^7 + x^2 + x + 1`.
   void _makeTable() {
     final Uint8List key = Uint8List(_blockLength);
-    _aes.processBlock(Uint8List(_blockLength), 0, key, 0);
+    _aes.encrypt(Uint8List(_blockLength), 0, key, 0);
     int w0 = _word(key, 0);
     int w1 = _word(key, 4);
     int w2 = _word(key, 8);
