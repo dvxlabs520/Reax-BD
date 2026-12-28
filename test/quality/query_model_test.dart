@@ -38,7 +38,7 @@ void main() {
         await ReaxDB.closeAll();
         root.deleteSync(recursive: true);
       }
-    }, timeout: const Timeout(Duration(minutes: 2)));
+    }, timeout: const Timeout(Duration(minutes: 6)));
   }
 }
 

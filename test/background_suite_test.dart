@@ -44,9 +44,22 @@ void main() {
   group('regression 2.1', regression_2_1.main);
   group('regression 2.8.0', regression_2_8_0.main);
   group('rekey', rekey.main);
-  group('compaction stress', compaction_stress.main);
-  group('concurrency stress', concurrency_stress.main);
-  group('lifecycle stress', lifecycle_stress.main);
+  // The limits these files have for themselves, which do not come along.
+  group(
+    'compaction stress',
+    compaction_stress.main,
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+  group(
+    'concurrency stress',
+    concurrency_stress.main,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  group(
+    'lifecycle stress',
+    lifecycle_stress.main,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
   group('legacy migration', legacy_migration.main);
   group('legacy migration safety', legacy_safety.main);
 }

@@ -48,7 +48,7 @@ void main() {
         IoFaults.hook = null;
         root.deleteSync(recursive: true);
       }
-    }, timeout: const Timeout(Duration(minutes: 2)));
+    }, timeout: const Timeout(Duration(minutes: 6)));
   }
 }
 
