@@ -12,6 +12,10 @@ tags:
     # isolate (test/background_suite_test.dart).
 
 on_platform:
+  windows:
+    # Flushing to disk is several times slower on the machines CI uses, and
+    # how much slower changes from one run to the next.
+    timeout: 4x
   browser:
     # Every file runs in the same browser at the same time, so a test waits
     # for the others: one that takes a second by itself can take 20 there.
