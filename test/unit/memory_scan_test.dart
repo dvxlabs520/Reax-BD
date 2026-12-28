@@ -237,7 +237,7 @@ void main() {
           }
           if (random.nextInt(200) == 0) {
             store.clear();
-            untouched.removeWhere((String k) => !seen.contains(k));
+            untouched.retainAll(seen.toSet());
           }
         }
         final List<String> sorted = seen.toSet().toList()..sort();
@@ -246,7 +246,13 @@ void main() {
           reverse ? sorted.reversed : sorted,
           reason: 'seed $seed: in order and never twice',
         );
-        expect(seen, containsAll(untouched), reason: 'seed $seed');
+        // Not `containsAll`: it compares each key with all the others, which
+        // stops everything else in a browser for half a minute.
+        expect(
+          untouched.difference(seen.toSet()),
+          isEmpty,
+          reason: 'seed $seed',
+        );
       }
     });
 
