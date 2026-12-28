@@ -424,9 +424,9 @@ Read these before quoting anything above.
    stress suite round-trips 1 MiB values) were not benchmarked.
 6. **No encryption.** Every measurement uses `EncryptionConfig.none()`.
    AES-256-GCM adds per-record cost that is not reflected here, and opening a
-   passphrase-encrypted database adds the PBKDF2 derivation (about 1.5 s at the
-   default 210,000 iterations in an AOT build on this machine, run off the
-   calling isolate).
+   passphrase-encrypted database adds the PBKDF2 derivation (about 0.15 s at
+   the default 210,000 iterations in an AOT build on this machine since 2.8.2,
+   and 1.5 s before, run off the calling isolate).
 7. **Rows with `n < 20` have no meaningful tail.** `batch_write` at 1,000
    documents is two samples. Treat those rows as an order of magnitude.
 8. **A `run spread` above roughly 15% means the machine was noisy.** Several

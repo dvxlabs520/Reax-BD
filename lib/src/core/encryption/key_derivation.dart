@@ -2,18 +2,17 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-
 import '../../platform/derive_key.dart';
 import '../errors/exceptions.dart';
+import 'pbkdf2.dart';
 
 /// Key derivation and secure random material for ReaxDB encryption.
 ///
-/// Uses PBKDF2-HMAC-SHA256 (RFC 8018) from `package:pointycastle` — never a
-/// homebrew construction. The salt MUST be random per database: it is
-/// generated with [generateSalt] on first open and persisted in the database
-/// metadata so the same passphrase derives the same key on subsequent opens,
-/// while different databases (and different users) never share a salt.
+/// Uses PBKDF2-HMAC-SHA256 (RFC 8018). The salt MUST be random per database:
+/// it is generated with [generateSalt] on first open and persisted in the
+/// database metadata so the same passphrase derives the same key on
+/// subsequent opens, while different databases (and different users) never
+/// share a salt.
 abstract final class KeyDerivation {
   /// Default PBKDF2 iteration count.
   ///
@@ -44,10 +43,12 @@ abstract final class KeyDerivation {
     int length = keyLength,
   }) {
     _validate(passphrase, salt, iterations, length);
-    final PBKDF2KeyDerivator derivator = PBKDF2KeyDerivator(
-      HMac(SHA256Digest(), 64),
-    )..init(Pbkdf2Parameters(salt, iterations, length));
-    return derivator.process(Uint8List.fromList(utf8.encode(passphrase)));
+    return pbkdf2HmacSha256(
+      password: utf8.encode(passphrase),
+      salt: salt,
+      iterations: iterations,
+      length: length,
+    );
   }
 
   static void _validate(
@@ -79,9 +80,9 @@ abstract final class KeyDerivation {
   /// (`Isolate.run`) so the calling isolate — typically the UI isolate —
   /// stays responsive. In a browser the Web Crypto API derives the key.
   ///
-  /// At [defaultIterations] the pure-Dart PBKDF2 takes on the order of a
-  /// second on a desktop and several seconds on a phone. Only the derivation
-  /// runs off-isolate: [passphrase] and [salt] are copied to the worker and
+  /// At [defaultIterations] PBKDF2 takes long enough to drop frames, and more
+  /// on a phone than on a desktop. Only the derivation runs off-isolate:
+  /// [passphrase] and [salt] are copied to the worker and
   /// the derived key is copied back. Parameters are validated on the calling
   /// isolate first, so invalid input throws [EncryptionException] without
   /// spawning anything. The result is byte-for-byte identical to

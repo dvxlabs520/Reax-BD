@@ -121,7 +121,7 @@ final class EncryptionEngine {
   /// Throws [EncryptionException] on invalid key material or a missing salt.
   ///
   /// This constructor runs PBKDF2 synchronously on the calling isolate, which
-  /// blocks it for up to several seconds at the default iteration count.
+  /// blocks it for a noticeable time at the default iteration count.
   /// Prefer [create] on a UI isolate.
   factory EncryptionEngine(EncryptionConfig config, {Uint8List? kdfSalt}) {
     switch (config) {
